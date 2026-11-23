@@ -261,6 +261,26 @@ somente os novos registros aparecem na API pública. A versão arquivada permane
 no banco para auditoria. Um PDF inválido ou duplicado, ou uma falha de gravação,
 não altera a fila vigente.
 
+Novas especialidades também podem ser cadastradas por funcionários autenticados
+com `is_staff=True`:
+
+```text
+POST /api/admin/filas/especialidades/
+Content-Type: application/json
+```
+
+Envie o nome e o tipo (`CONSULTA` ou `EXAME`), por exemplo:
+
+```json
+{
+  "nome": "Nutrição",
+  "tipo": "CONSULTA"
+}
+```
+
+O slug é gerado automaticamente e a especialidade fica disponível no seletor de
+importação de PDF e na lista pública.
+
 ## Acesso do cidadão
 
 O login do cidadão usa uma conta Django comum, com `is_staff=False`, cujo

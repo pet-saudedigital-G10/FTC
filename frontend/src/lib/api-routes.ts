@@ -17,6 +17,9 @@ export const apiRoutes = {
   filaPublicacoes:
     process.env.NEXT_PUBLIC_FILA_PUBLICACOES_PATH ??
     "/api/admin/filas/atualizar/",
+  adminFilaEspecialidadeCreate:
+    process.env.NEXT_PUBLIC_ADMIN_FILA_ESPECIALIDADE_CREATE_PATH ??
+    "/api/admin/filas/especialidades/",
   filaRegistros:
     process.env.NEXT_PUBLIC_FILA_REGISTROS_PATH ?? "/api/filas/registros/",
   filaEspecialidades:

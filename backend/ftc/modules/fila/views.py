@@ -1,24 +1,25 @@
 import unicodedata
 
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
-from rest_framework.generics import ListAPIView, RetrieveAPIView
+from rest_framework.generics import CreateAPIView, ListAPIView, RetrieveAPIView
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.permissions import IsCitizen
-from ftc.selectors import (
+from ftc.modules.auth.permissions import IsCitizen
+from ftc.modules.fila.selectors import (
     get_posicoes_paciente_ativas,
     get_registros_elegiveis_historico_paciente,
 )
-from ftc.serializers import (
+from ftc.modules.fila.serializers import (
     AtualizacaoFilaRespostaSerializer,
     AtualizacaoFilaSerializer,
+    EspecialidadeCreateSerializer,
     EspecialidadeSerializer,
     FilaOpcoesSerializer,
     RegistroFilaComprovanteSerializer,
@@ -26,7 +27,7 @@ from ftc.serializers import (
     RegistroFilaSerializer,
     RegistroFilaPublicSerializer,
 )
-from ftc.services import ErroImportacaoPDF, atualizar_fila_por_pdf
+from ftc.modules.fila.services import ErroImportacaoPDF, atualizar_fila_por_pdf
 
 
 class ConsultaPosicaoFilaAPIView(APIView):
@@ -80,9 +81,21 @@ class RegistroFilaListView(ListAPIView):
     permission_classes = [AllowAny]
 
     def get_queryset(self):
+        publicacao_mais_recente = (
+            PublicacaoFila.objects
+            .filter(
+                especialidade_id=OuterRef('publicacao__especialidade_id'),
+                status=PublicacaoFila.Status.PUBLICADA,
+            )
+            .order_by('-competencia', '-versao', '-publicada_em', '-pk')
+            .values('pk')[:1]
+        )
         queryset = (
             RegistroFila.objects
-            .filter(publicacao__status=PublicacaoFila.Status.PUBLICADA)
+            .filter(
+                publicacao_id=Subquery(publicacao_mais_recente),
+                publicacao__status=PublicacaoFila.Status.PUBLICADA,
+            )
             .select_related('publicacao', 'publicacao__especialidade')
             .order_by('publicacao__especialidade__nome', 'posicao')
         )
@@ -147,7 +160,12 @@ class RegistroFilaListView(ListAPIView):
 
     @extend_schema(
         tags=['Fila Publica'],
-        summary='Listar registros publicos da fila',
+        summary='Listar registros da publicacao mais recente da fila',
+        description=(
+            'Retorna somente os registros da publicacao publicada mais recente '
+            'de cada especialidade. A especialidade pode ser informada pelo ID, '
+            'slug ou nome exato.'
+        ),
         parameters=[
             OpenApiParameter(
                 'especialidade',
@@ -270,6 +288,23 @@ class EspecialidadeListView(ListAPIView):
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
+
+
+class EspecialidadeCreateView(CreateAPIView):
+    serializer_class = EspecialidadeCreateSerializer
+    permission_classes = [IsAdminUser]
+
+    @extend_schema(
+        tags=['Administracao da Fila'],
+        summary='Cadastrar especialidade para filas',
+        description=(
+            'Cria uma especialidade de consulta ou exame para permitir '
+            'a importacao de novas filas.'
+        ),
+        responses={201: EspecialidadeSerializer},
+    )
+    def post(self, request, *args, **kwargs):
+        return super().post(request, *args, **kwargs)
 
 
 class FilaOpcoesView(APIView):

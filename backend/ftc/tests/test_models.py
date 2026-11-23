@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cns, mask_name
+from ftc.core.masking import mask_cns, mask_name
 
 
 class FilaModelsTests(TestCase):

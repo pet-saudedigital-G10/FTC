@@ -8,13 +8,13 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.selectors import SITUACOES_ATIVAS
-from ftc.serializers import (
+from ftc.modules.fila.selectors import SITUACOES_ATIVAS
+from ftc.modules.fila.serializers import (
     ORIENTACAO_COMPROVANTE_POSICAO,
     RegistroFilaComprovanteSerializer,
     SISTEMA_IDENTIFICACAO_FTC,
 )
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 
 
 class RegistroFilaComprovanteTests(APITestCase):

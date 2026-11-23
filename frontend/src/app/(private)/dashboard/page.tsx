@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { FileSpreadsheet, FileText, RefreshCw } from "lucide-react";
+import {
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  Plus,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
@@ -15,6 +22,8 @@ import {
   exportarRegistrosCSV,
   exportarRegistrosPDF,
 } from "@/lib/export-fila";
+import { AtualizarFilaModal } from "./subcomponents/AtualizarFilaModal";
+import { NovaEspecialidadeModal } from "./subcomponents/NovaEspecialidadeModal";
 
 type Filters = {
   especialidade: string;
@@ -47,6 +56,7 @@ export default function DashboardPage() {
   const [successMessage, setSuccessMessage] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [atualizarFilaOpen, setAtualizarFilaOpen] = useState(false);
+  const [novaEspecialidadeOpen, setNovaEspecialidadeOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -176,6 +186,25 @@ export default function DashboardPage() {
     });
   }
 
+  function handleFilaAtualizada(resultado: AtualizacaoFilaResposta) {
+    const especialidade = especialidades.find(
+      (item) => item.id === resultado.especialidade_id,
+    );
+    const nomeFila = especialidade ? ` de ${especialidade.nome}` : "";
+
+    setSuccessMessage(
+      `Fila${nomeFila} atualizada com sucesso! ${resultado.registros_importados} registro(s) importado(s) (versão ${resultado.versao}).`,
+    );
+    setReloadKey((value) => value + 1);
+  }
+
+  function handleEspecialidadeCriada(especialidade: Especialidade) {
+    setSuccessMessage(
+      `${especialidade.tipo_display} — ${especialidade.nome} cadastrada. Ela já está disponível para receber uma fila.`,
+    );
+    setReloadKey((value) => value + 1);
+  }
+
   const isLoading = loadingMetadata || loadingRecords;
   const canExport = !isLoading && registros.length > 0;
 
@@ -192,6 +221,31 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={() => {
+              setSuccessMessage("");
+              setAtualizarFilaOpen(true);
+            }}
+            disabled={loadingMetadata}
+            className="gap-2 bg-[#004080] text-white hover:bg-[#002A58]"
+          >
+            <Upload className="h-4 w-4" />
+            Atualizar Fila
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setSuccessMessage("");
+              setNovaEspecialidadeOpen(true);
+            }}
+            disabled={loadingMetadata}
+            className="gap-2 border-[#004080] text-[#004080] hover:bg-blue-50"
+          >
+            <Plus className="h-4 w-4" />
+            Nova Especialidade
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -364,6 +418,11 @@ export default function DashboardPage() {
         especialidades={especialidades}
         onClose={() => setAtualizarFilaOpen(false)}
         onSuccess={handleFilaAtualizada}
+      />
+      <NovaEspecialidadeModal
+        open={novaEspecialidadeOpen}
+        onClose={() => setNovaEspecialidadeOpen(false)}
+        onSuccess={handleEspecialidadeCriada}
       />
     </div>
   );

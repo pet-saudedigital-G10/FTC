@@ -26,6 +26,25 @@ function normalizePath(path: string) {
   return path.startsWith("/") ? path : `/${path}`;
 }
 
+function comparablePath(path: string) {
+  return normalizePath(path).split(/[?#]/, 1)[0].replace(/\/+$/, "");
+}
+
+const publicApiPaths = [
+  apiRoutes.adminLogin,
+  apiRoutes.cidadaoLogin,
+  apiRoutes.cidadaoRegister,
+  apiRoutes.filaRegistros,
+  apiRoutes.filaEspecialidades,
+  apiRoutes.filaOpcoes,
+  apiRoutes.filaPosicao,
+  apiRoutes.pacientes,
+].map(comparablePath);
+
+function isPublicRequest(path: string) {
+  return publicApiPaths.includes(comparablePath(path));
+}
+
 function browserStorage() {
   return typeof window === "undefined" ? null : window.localStorage;
 }
@@ -103,9 +122,9 @@ async function readBody(response: Response): Promise<ApiResponseBody> {
   return text || null;
 }
 
-function requestHeaders(options: RequestInit) {
+function requestHeaders(path: string, options: RequestInit) {
   const headers = new Headers(options.headers);
-  const token = authToken();
+  const token = isPublicRequest(path) ? null : authToken();
   const isFormData =
     typeof FormData !== "undefined" && options.body instanceof FormData;
 
@@ -121,7 +140,7 @@ function requestHeaders(options: RequestInit) {
 function request(path: string, options: RequestInit) {
   return fetch(`${API_PROXY_BASE}${normalizePath(path)}`, {
     ...options,
-    headers: requestHeaders(options),
+    headers: requestHeaders(path, options),
     credentials: "omit",
   });
 }
@@ -171,7 +190,8 @@ async function refreshAccessToken() {
 }
 
 function canRefresh(path: string) {
-  return !path.includes("/login/") &&
+  return !isPublicRequest(path) &&
+    !path.includes("/login/") &&
     !path.includes("/refresh/") &&
     !path.includes("/logout/");
 }

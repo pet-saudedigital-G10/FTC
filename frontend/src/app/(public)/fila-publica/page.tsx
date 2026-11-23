@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { Search, Printer, SlidersHorizontal } from "lucide-react";
 import { apiFetch, onlyDigits } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
-import type { FilaOpcoes, RegistroFila } from "@/lib/api-types";
+import type {
+  Especialidade,
+  FilaOpcoes,
+  RegistroFila,
+} from "@/lib/api-types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -90,21 +94,26 @@ function FilterSelect({
   onChange,
   options,
   placeholder,
+  disabled = false,
+  className = "",
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   options: { value: string | number; label: string }[];
   placeholder?: string;
+  disabled?: boolean;
+  className?: string;
 }) {
   return (
-    <div className="flex flex-col gap-1 min-w-[160px]">
-      <label className="text-xs text-slate-500">{label}</label>
+    <label className={`flex flex-col gap-1 min-w-[160px] ${className}`}>
+      <span className="text-xs text-slate-500">{label}</span>
       <div className="relative">
         <select
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full appearance-none rounded border border-slate-300 bg-white px-3 py-2.5 pr-8 text-sm text-slate-800 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+          disabled={disabled}
+          className="w-full appearance-none rounded border border-slate-300 bg-white px-3 py-2.5 pr-8 text-sm text-slate-800 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400"
         >
           {placeholder && (
             <option value="">{placeholder}</option>
@@ -119,7 +128,7 @@ function FilterSelect({
           ▾
         </span>
       </div>
-    </div>
+    </label>
   );
 }
 
@@ -322,7 +331,17 @@ function AbaIndividual() {
 // Lista Geral tab
 // ---------------------------------------------------------------------------
 
-function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
+function AbaListaGeral({
+  opcoes,
+  especialidades,
+  loadingEspecialidades,
+  especialidadesError,
+}: {
+  opcoes: FilaOpcoes | null;
+  especialidades: Especialidade[];
+  loadingEspecialidades: boolean;
+  especialidadesError: string;
+}) {
   const [especialidade, setEspecialidade] = useState("");
   const [tipo, setTipo] = useState("");
   const [situacao, setSituacao] = useState("");
@@ -332,34 +351,49 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState("");
 
-  const handleSearch = useCallback(async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  useEffect(() => {
+    if (!especialidade) {
+      setRegistros([]);
+      setError("");
+      setHasSearched(false);
+      setIsSearching(false);
+      return;
+    }
+
+    let active = true;
+    const params = new URLSearchParams({ especialidade });
+    if (tipo) params.set("tipo", tipo);
+    if (situacao) params.set("situacao", situacao);
+    if (prioridade) params.set("prioridade", prioridade);
+
     setError("");
+    setRegistros([]);
     setIsSearching(true);
     setHasSearched(false);
 
-    try {
-      const params = new URLSearchParams();
-      if (especialidade) params.set("especialidade", especialidade);
-      if (tipo) params.set("tipo", tipo);
-      if (situacao) params.set("situacao", situacao);
-      if (prioridade) params.set("prioridade", prioridade);
+    apiFetch<RegistroFila[]>(
+      `${apiRoutes.filaRegistros}?${params.toString()}`,
+      { cache: "no-store" },
+    )
+      .then((data) => {
+        if (!active) return;
+        setRegistros(data);
+        setHasSearched(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof Error ? err.message : "Não foi possível carregar a lista.",
+        );
+        setRegistros([]);
+      })
+      .finally(() => {
+        if (active) setIsSearching(false);
+      });
 
-      const query = params.toString();
-      const data = await apiFetch<RegistroFila[]>(
-        `${apiRoutes.filaRegistros}${query ? `?${query}` : ""}`,
-        { cache: "no-store" },
-      );
-      setRegistros(data);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Não foi possível carregar a lista.",
-      );
-      setRegistros([]);
-    } finally {
-      setIsSearching(false);
-      setHasSearched(true);
-    }
+    return () => {
+      active = false;
+    };
   }, [especialidade, tipo, situacao, prioridade]);
 
   const tiposOpcoes = opcoes?.tipos ?? [];
@@ -369,24 +403,19 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
   return (
     <div>
       {/* Filters */}
-      <form
-        onSubmit={handleSearch}
-        className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100"
-      >
-        {/* Especialidade text search */}
-        <div className="flex flex-col gap-1 w-full">
-          <label className="text-xs text-slate-500 sr-only">Consulta ou exame</label>
-          <div className="relative">
-            <input
-              type="text"
-              value={especialidade}
-              onChange={(e) => setEspecialidade(e.target.value)}
-              placeholder="Nome, slug ou ID da especialidade"
-              className="w-full rounded border border-slate-300 px-3 py-2.5 pr-10 text-sm text-slate-800 placeholder-slate-400 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
-            />
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-          </div>
-        </div>
+      <div className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100">
+        <FilterSelect
+          label="Especialidade"
+          value={especialidade}
+          onChange={setEspecialidade}
+          options={especialidades.map((item) => ({
+            value: item.id,
+            label: `${item.nome} — ${item.tipo_display}`,
+          }))}
+          placeholder={loadingEspecialidades ? "Carregando especialidades..." : "Selecione uma especialidade"}
+          disabled={loadingEspecialidades || especialidades.length === 0}
+          className="w-full"
+        />
 
         <FilterSelect
           label="Tipo"
@@ -410,16 +439,7 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
           placeholder="Todas as prioridades"
         />
 
-        {/* Action buttons */}
         <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={isSearching}
-            className="inline-flex items-center gap-2 rounded bg-purple-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-purple-700 disabled:opacity-60 transition-colors"
-          >
-            <Search className="h-4 w-4" />
-            {isSearching ? "Pesquisando..." : "Pesquisar"}
-          </button>
           <button
             type="button"
             title="Imprimir"
@@ -445,7 +465,13 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
             <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
-      </form>
+      </div>
+
+      {especialidadesError && (
+        <div className="mx-6 mt-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+          {especialidadesError}
+        </div>
+      )}
 
       {/* Error */}
       {error && (
@@ -456,12 +482,18 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
 
       {/* Results */}
       <div className="px-6 py-4">
-        {!hasSearched && !error && (
-          <EmptyState message='Preencha as informações solicitadas e clique em "Pesquisar" para visualizá-las.' />
+        {isSearching && (
+          <p className="py-10 text-center text-sm text-slate-500">
+            Carregando a fila de espera mais recente...
+          </p>
         )}
 
-        {hasSearched && registros.length === 0 && !error && (
-          <EmptyState message="Nenhum registro encontrado para os filtros selecionados." />
+        {!especialidade && !isSearching && !error && (
+          <EmptyState message="Selecione uma especialidade para visualizar a fila de espera mais recente." />
+        )}
+
+        {especialidade && hasSearched && registros.length === 0 && !error && (
+          <EmptyState message="Não há registros publicados para esta especialidade no momento." />
         )}
 
         {hasSearched && registros.length > 0 && (
@@ -532,11 +564,43 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
 export default function FilaPublicaPage() {
   const [aba, setAba] = useState<AbaAtiva>("individual");
   const [opcoes, setOpcoes] = useState<FilaOpcoes | null>(null);
+  const [especialidades, setEspecialidades] = useState<Especialidade[]>([]);
+  const [loadingEspecialidades, setLoadingEspecialidades] = useState(true);
+  const [especialidadesError, setEspecialidadesError] = useState("");
 
   useEffect(() => {
+    let active = true;
+
     apiFetch<FilaOpcoes>(apiRoutes.filaOpcoes, { cache: "no-store" })
-      .then(setOpcoes)
-      .catch(() => {/* silently ignore; selects stay empty */});
+      .then((data) => {
+        if (active) setOpcoes(data);
+      })
+      .catch(() => {
+        if (active) setOpcoes(null);
+      });
+
+    apiFetch<Especialidade[]>(apiRoutes.filaEspecialidades, {
+      cache: "no-store",
+    })
+      .then((data) => {
+        if (active) setEspecialidades(data);
+      })
+      .catch((requestError) => {
+        if (active) {
+          setEspecialidadesError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Não foi possível carregar as especialidades.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingEspecialidades(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -580,7 +644,12 @@ export default function FilaPublicaPage() {
         {aba === "individual" ? (
           <AbaIndividual />
         ) : (
-          <AbaListaGeral opcoes={opcoes} />
+          <AbaListaGeral
+            opcoes={opcoes}
+            especialidades={especialidades}
+            loadingEspecialidades={loadingEspecialidades}
+            especialidadesError={especialidadesError}
+          />
         )}
       </div>
     </div>

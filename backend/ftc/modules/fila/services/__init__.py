@@ -1,4 +1,4 @@
-from .importacao_fila import (
+from .importacao_pdf import (
     ErroImportacaoPDF,
     ResultadoAtualizacaoFila,
     atualizar_fila_por_pdf,

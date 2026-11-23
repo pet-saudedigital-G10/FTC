@@ -37,7 +37,7 @@ export default function Home() {
           <AccessCard
             href="/admin/login"
             title="Acesso administrativo"
-            description="Consulte publicações, filtros e registros das filas da secretaria."
+            description=""
             icon={<ShieldCheck className="h-6 w-6" />}
           />
         </section>

@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cpf, mask_name
+from ftc.core.masking import mask_cpf, mask_name
 
 
 class RegistroFilaFilterTests(APITestCase):

@@ -11,8 +11,8 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
 
 
 logger = logging.getLogger(__name__)

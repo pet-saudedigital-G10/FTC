@@ -12,7 +12,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 
 
 CABECALHO_PDF = [
@@ -96,7 +96,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
             content_type='application/pdf',
         )
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_associacao_por_cns_completo_15_digitos_antes_do_mascaramento(
         self,
         abrir_pdf,
@@ -133,7 +133,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         self.assertEqual(registro.cns_mascarado, '***********1234')
         self.assertEqual(registro.cpf_mascarado, mask_cpf(self.paciente_1.cpf))
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_heranca_segura_de_vinculo_entre_publicacoes_com_cns_mascarado(
         self,
         abrir_pdf,
@@ -200,7 +200,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         self.assertEqual(reg_anterior.posicao, 5)
         self.assertEqual(reg_anterior.situacao, RegistroFila.Situacao.SOLICITADO)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_ausencia_de_associacao_por_dados_mascarados_sem_vinculo_anterior(
         self,
         abrir_pdf,
@@ -237,7 +237,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         )
         self.assertIsNone(registro.paciente)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_ausencia_de_associacao_quando_houver_ambiguidade_entre_publicacoes(
         self,
         abrir_pdf,
@@ -310,7 +310,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         )
         self.assertIsNone(novo_registro.paciente)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_ausencia_de_associacao_quando_registro_anterior_for_de_outra_especialidade(
         self,
         abrir_pdf,
@@ -364,7 +364,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         )
         self.assertIsNone(novo_registro.paciente)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_ausencia_de_associacao_quando_houver_divergencia_de_cns_ou_data(
         self,
         abrir_pdf,
@@ -466,7 +466,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         )
         self.assertEqual(reg_antigo.paciente, self.paciente_1)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_regressao_endpoints_cidadao_e_consulta_posicao_apos_importacao_pdf(
         self,
         abrir_pdf,

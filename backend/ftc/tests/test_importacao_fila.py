@@ -12,7 +12,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, PublicacaoFila, RegistroFila
-from ftc.services import (
+from ftc.modules.fila.services import (
     ErroImportacaoPDF,
     atualizar_fila_por_pdf,
     extrair_registros_pdf,
@@ -100,7 +100,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         )
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     def test_staff_substitui_publicacao_e_preserva_historico(self, _extrair):
@@ -144,7 +144,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         )
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         side_effect=ErroImportacaoPDF('PDF fora do formato esperado.'),
     )
     def test_pdf_invalido_nao_altera_publicacao_atual(self, _extrair):
@@ -166,7 +166,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(PublicacaoFila.objects.count(), 1)
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     def test_mesmo_arquivo_nao_e_publicado_duas_vezes(self, _extrair):
@@ -232,11 +232,11 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(PublicacaoFila.objects.count(), 1)
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     @patch(
-        'ftc.services.importacao_fila.RegistroFila.objects.bulk_create',
+        'ftc.modules.fila.services.importacao_pdf.RegistroFila.objects.bulk_create',
         side_effect=RuntimeError('falha simulada no banco'),
     )
     def test_falha_na_gravacao_reverte_banco_e_remove_arquivo(
@@ -287,7 +287,7 @@ class ExtracaoPDFTests(APITestCase):
         contexto.__enter__.return_value = documento
         return contexto
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_extrai_tabela_multipagina_e_mascara_dados(self, abrir_pdf):
         abrir_pdf.return_value = self.documento([
             [[
@@ -314,7 +314,7 @@ class ExtracaoPDFTests(APITestCase):
         self.assertEqual(registros[0]['cns_mascarado'], '***********2345')
         self.assertEqual(registros[1]['posicao'], 2)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_rejeita_especialidade_diferente_do_titulo(self, abrir_pdf):
         abrir_pdf.return_value = self.documento([[[
             ['CONSULTA EM CARDIOLOGIA', '', '', '', '', '', ''],

@@ -2,11 +2,12 @@ from datetime import datetime
 
 from django.conf import settings
 from django.utils import timezone
+from django.utils.text import slugify
 from rest_framework import serializers
 
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 from ftc.models import Especialidade, PublicacaoFila, RegistroFila
-from ftc.selectors import get_historico_solicitacao_paciente
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.modules.fila.selectors import get_historico_solicitacao_paciente
 
 
 SISTEMA_IDENTIFICACAO_FTC = 'Fila Transparente Cidadã (FTC)'
@@ -50,6 +51,47 @@ class EspecialidadeSerializer(serializers.ModelSerializer):
         model = Especialidade
         fields = ('id', 'nome', 'slug', 'tipo', 'tipo_display', 'ativo')
         read_only_fields = fields
+
+
+class EspecialidadeCreateSerializer(serializers.ModelSerializer):
+    tipo = serializers.ChoiceField(choices=Especialidade.Tipo.choices)
+
+    class Meta:
+        model = Especialidade
+        fields = ('id', 'nome', 'slug', 'tipo', 'tipo_display', 'ativo')
+        read_only_fields = ('id', 'slug', 'tipo_display', 'ativo')
+
+    def validate_nome(self, value: str) -> str:
+        nome = ' '.join(value.split())
+        if not nome:
+            raise serializers.ValidationError(
+                'Informe o nome da especialidade.'
+            )
+        return nome
+
+    def validate(self, attrs):
+        if Especialidade.objects.filter(
+            tipo=attrs['tipo'],
+            nome__iexact=attrs['nome'],
+        ).exists():
+            raise serializers.ValidationError({
+                'nome': 'Já existe uma especialidade com esse nome e tipo.'
+            })
+        return attrs
+
+    def create(self, validated_data):
+        slug_base = slugify(
+            f"{validated_data['tipo']}-{validated_data['nome']}"
+        ) or 'especialidade'
+        slug = slug_base[:255]
+        suffix = 2
+
+        while Especialidade.objects.filter(slug=slug).exists():
+            sufixo = f'-{suffix}'
+            slug = f"{slug_base[:255 - len(sufixo)]}{sufixo}"
+            suffix += 1
+
+        return Especialidade.objects.create(slug=slug, **validated_data)
 
 
 class RegistroFilaSerializer(serializers.ModelSerializer):

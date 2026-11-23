@@ -7,7 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 
 
 COMPETENCIA_SEED = date(2026, 6, 1)
