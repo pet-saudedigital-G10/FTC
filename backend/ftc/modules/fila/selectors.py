@@ -31,14 +31,18 @@ def get_posicoes_paciente_ativas(*, cpf: str) -> QuerySet[RegistroFila]:
         .filter(
             especialidade_id=OuterRef('publicacao__especialidade_id'),
             status=PublicacaoFila.Status.PUBLICADA,
+            inativado_em__isnull=True,
+            especialidade__ativo=True,
         )
         .order_by('-competencia', '-versao')
         .values('pk')[:1]
     )
 
-    return RegistroFila.objects.filter(
+    return RegistroFila.objects.visiveis().filter(
         paciente=paciente,
         publicacao_id=Subquery(publicacao_mais_recente),
+        publicacao__inativado_em__isnull=True,
+        publicacao__especialidade__ativo=True,
         situacao__in=SITUACOES_ATIVAS,
     ).select_related('paciente', 'publicacao__especialidade')
 

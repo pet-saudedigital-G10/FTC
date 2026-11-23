@@ -5,11 +5,14 @@ from ftc.modules.fila.views import (
     CidadaoRegistroFilaListView,
     ConsultaPosicaoFilaAPIView,
     EspecialidadeCreateView,
+    EspecialidadeDestroyView,
     EspecialidadeListView,
     FilaOpcoesView,
     RegistroFilaComprovanteView,
     RegistroFilaHistoricoView,
+    RegistroFilaInativarView,
     RegistroFilaListView,
+    RegistroFilaReativarView,
 )
 
 
@@ -23,6 +26,21 @@ urlpatterns = [
         'admin/filas/especialidades/',
         EspecialidadeCreateView.as_view(),
         name='admin-fila-especialidade-create',
+    ),
+    path(
+        'admin/filas/especialidades/<int:pk>/',
+        EspecialidadeDestroyView.as_view(),
+        name='fila-especialidade-destroy',
+    ),
+    path(
+        'admin/filas/registros/<int:pk>/inativar/',
+        RegistroFilaInativarView.as_view(),
+        name='registro-inativar',
+    ),
+    path(
+        'admin/filas/registros/<int:pk>/reativar/',
+        RegistroFilaReativarView.as_view(),
+        name='registro-reativar',
     ),
     path('cidadao/filas/', CidadaoRegistroFilaListView.as_view(), name='cidadao-filas'),
     path('filas/registros/', RegistroFilaListView.as_view(), name='fila-registro-list'),

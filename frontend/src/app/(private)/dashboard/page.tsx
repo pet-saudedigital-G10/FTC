@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  Ban,
   CheckCircle2,
   FileSpreadsheet,
   FileText,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/export-fila";
 import { AtualizarFilaModal } from "./subcomponents/AtualizarFilaModal";
 import { NovaEspecialidadeModal } from "./subcomponents/NovaEspecialidadeModal";
+import { InativarRegistroModal } from "./subcomponents/InativarRegistroModal";
 
 type Filters = {
   especialidade: string;
@@ -55,6 +57,8 @@ export default function DashboardPage() {
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [registroParaInativar, setRegistroParaInativar] =
+    useState<RegistroFila | null>(null);
   const [atualizarFilaOpen, setAtualizarFilaOpen] = useState(false);
   const [novaEspecialidadeOpen, setNovaEspecialidadeOpen] = useState(false);
 
@@ -122,12 +126,15 @@ export default function DashboardPage() {
     };
   }, [filters, reloadKey]);
 
-  const summary = useMemo(() => ({
+  const summary = useMemo(
+    () => ({
       total: registros.length,
       solicitadas: registros.filter((item) => item.tipo === "SOLICITADAS").length,
       pendentes: registros.filter((item) => item.tipo === "PENDENTES").length,
       baixadas: registros.filter((item) => item.tipo === "BAIXADAS").length,
-    }), [registros]);
+    }),
+    [registros],
+  );
 
   const tiposMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -176,14 +183,11 @@ export default function DashboardPage() {
     setFilters((current) => ({ ...current, [name]: value }));
   }
 
-  function handleExportarCSV() {
-    exportarRegistrosCSV(registros, tiposMap);
-  }
-
-  function handleExportarPDF() {
-    exportarRegistrosPDF(registros, tiposMap, {
-      filtrosAtivos: filtrosAtivosLabels,
-    });
+  function handleRegistroInativado(registro: RegistroFila) {
+    setSuccessMessage(
+      `Registro #${registro.codigo_solicitacao} (${registro.nome_mascarado}) inativado com sucesso e registrado na auditoria.`,
+    );
+    setReloadKey((value) => value + 1);
   }
 
   function handleFilaAtualizada(resultado: AtualizacaoFilaResposta) {
@@ -196,6 +200,16 @@ export default function DashboardPage() {
       `Fila${nomeFila} atualizada com sucesso! ${resultado.registros_importados} registro(s) importado(s) (versão ${resultado.versao}).`,
     );
     setReloadKey((value) => value + 1);
+  }
+
+  function handleExportarCSV() {
+    exportarRegistrosCSV(registros, tiposMap);
+  }
+
+  function handleExportarPDF() {
+    exportarRegistrosPDF(registros, tiposMap, {
+      filtrosAtivos: filtrosAtivosLabels,
+    });
   }
 
   function handleEspecialidadeCriada(especialidade: Especialidade) {
@@ -376,7 +390,7 @@ export default function DashboardPage() {
           <p className="p-6 text-sm text-slate-500">Nenhum registro corresponde aos filtros.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[840px] text-left text-sm">
+            <table className="w-full min-w-[920px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-4 py-3">Posição</th>
@@ -386,6 +400,7 @@ export default function DashboardPage() {
                   <th className="px-4 py-3">Prioridade</th>
                   <th className="px-4 py-3">Situação</th>
                   <th className="px-4 py-3">Data</th>
+                  <th className="px-4 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -405,6 +420,21 @@ export default function DashboardPage() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-600">{formatDate(registro.data_solicitacao)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setSuccessMessage("");
+                          setRegistroParaInativar(registro);
+                        }}
+                        className="gap-1.5 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        Inativar
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -412,6 +442,12 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+
+      <InativarRegistroModal
+        registro={registroParaInativar}
+        onClose={() => setRegistroParaInativar(null)}
+        onSuccess={handleRegistroInativado}
+      />
 
       <AtualizarFilaModal
         open={atualizarFilaOpen}
