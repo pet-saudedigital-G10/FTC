@@ -1,6 +1,8 @@
 import unicodedata
 
-from django.db.models import OuterRef, Q, Subquery
+from django.http import HttpResponse
+from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import ValidationError
@@ -13,8 +15,12 @@ from rest_framework.views import APIView
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
 from ftc.modules.auth.permissions import IsCitizen
 from ftc.modules.fila.selectors import (
+    consultar_registros_fila_publicada,
     get_posicoes_paciente_ativas,
     get_registros_elegiveis_historico_paciente,
+    listar_registros_fila_publicada,
+    normalizar,
+    resolver_choice,
 )
 from ftc.modules.fila.serializers import (
     AtualizacaoFilaRespostaSerializer,
@@ -24,16 +30,82 @@ from ftc.modules.fila.serializers import (
     FilaOpcoesSerializer,
     RegistroFilaComprovanteSerializer,
     RegistroFilaHistoricoSerializer,
-    RegistroFilaSerializer,
     RegistroFilaPublicSerializer,
+    RegistroFilaSerializer,
 )
 from ftc.modules.fila.services import (
     ErroImportacaoPDF,
     atualizar_fila_por_pdf,
+    gerar_pdf_lista_espera,
     inativar_registro,
     reativar_registro,
 )
 
+FILA_LISTA_OPENAPI_PARAMETERS = [
+    OpenApiParameter(
+        'especialidade',
+        str,
+        description='ID, slug ou nome exato da especialidade.',
+    ),
+    OpenApiParameter(
+        'especialidade_tipo',
+        str,
+        description='Consulta ou Exame. Alias: categoria.',
+    ),
+    OpenApiParameter(
+        'categoria',
+        str,
+        description='Alias de especialidade_tipo (Consulta ou Exame).',
+    ),
+    OpenApiParameter(
+        'tipo',
+        str,
+        description='Solicitadas, Pendentes ou Baixadas.',
+    ),
+    OpenApiParameter(
+        'situacao',
+        str,
+        description='Situacao da solicitacao, como Solicitado ou Agendado.',
+    ),
+    OpenApiParameter(
+        'prioridade',
+        int,
+        description='Prioridade 1, 2 ou 3.',
+    ),
+    OpenApiParameter(
+        'codigo_solicitacao',
+        str,
+        description='Codigo/protocolo exato da solicitacao. Alias: protocolo.',
+    ),
+    OpenApiParameter(
+        'protocolo',
+        str,
+        description='Alias de codigo_solicitacao.',
+    ),
+    OpenApiParameter(
+        'cns',
+        str,
+        description=(
+            'Ultimos 4 digitos do CNS (acesso publico) ou 15 digitos '
+            'completos (restrito a usuarios administrativos).'
+        ),
+    ),
+    OpenApiParameter(
+        'cpf',
+        str,
+        description='CPF completo com 11 digitos (restrito a usuarios administrativos).',
+    ),
+    OpenApiParameter(
+        'ano_nascimento_de',
+        int,
+        description='Ano de nascimento inicial (limite inclusivo).',
+    ),
+    OpenApiParameter(
+        'ano_nascimento_ate',
+        int,
+        description='Ano de nascimento final (limite inclusivo).',
+    ),
+]
 
 class ConsultaPosicaoFilaAPIView(APIView):
     permission_classes = [AllowAny]
@@ -80,132 +152,65 @@ def resolver_choice(valor, choices, nome_parametro):
         nome_parametro: f'Valor invalido. Use uma destas opcoes: {opcoes}.'
     })
 
-
 class RegistroFilaListView(ListAPIView):
     serializer_class = RegistroFilaSerializer
     permission_classes = [AllowAny]
 
     def get_queryset(self):
-        publicacao_mais_recente = (
-            PublicacaoFila.objects
-            .filter(
-                especialidade_id=OuterRef('publicacao__especialidade_id'),
-                status=PublicacaoFila.Status.PUBLICADA,
-                inativado_em__isnull=True,
-                especialidade__ativo=True,
-            )
-            .order_by('-competencia', '-versao', '-publicada_em', '-pk')
-            .values('pk')[:1]
-        )
-        queryset = (
-            RegistroFila.objects.visiveis()
-            .filter(
-                publicacao_id=Subquery(publicacao_mais_recente),
-                publicacao__status=PublicacaoFila.Status.PUBLICADA,
-                publicacao__inativado_em__isnull=True,
-                publicacao__especialidade__ativo=True,
-            )
-            .select_related('publicacao', 'publicacao__especialidade')
-            .order_by('publicacao__especialidade__nome', 'posicao')
-        )
-        params = self.request.query_params
-
-        especialidade = params.get('especialidade')
-        if especialidade:
-            queryset = self._filtrar_especialidade(queryset, especialidade)
-
-        especialidade_tipo = params.get('especialidade_tipo') or params.get('categoria')
-        if especialidade_tipo:
-            queryset = queryset.filter(
-                publicacao__especialidade__tipo=resolver_choice(
-                    especialidade_tipo,
-                    Especialidade.Tipo.choices,
-                    'especialidade_tipo',
-                )
-            )
-
-        tipo = params.get('tipo')
-        if tipo:
-            queryset = queryset.filter(
-                tipo=resolver_choice(tipo, RegistroFila.Tipo.choices, 'tipo')
-            )
-
-        situacao = params.get('situacao')
-        if situacao:
-            queryset = queryset.filter(
-                situacao=resolver_choice(
-                    situacao,
-                    RegistroFila.Situacao.choices,
-                    'situacao',
-                )
-            )
-
-        prioridade = params.get('prioridade')
-        if prioridade:
-            try:
-                prioridade = int(prioridade)
-            except ValueError as exc:
-                raise ValidationError({
-                    'prioridade': 'Prioridade deve ser 1, 2 ou 3.'
-                }) from exc
-
-            if prioridade not in RegistroFila.Prioridade.values:
-                raise ValidationError({
-                    'prioridade': 'Prioridade deve ser 1, 2 ou 3.'
-                })
-
-            queryset = queryset.filter(prioridade=prioridade)
-
-        return queryset
-
-    def _filtrar_especialidade(self, queryset, especialidade):
-        if str(especialidade).isdigit():
-            return queryset.filter(publicacao__especialidade_id=int(especialidade))
-
-        return queryset.filter(
-            Q(publicacao__especialidade__slug__iexact=especialidade)
-            | Q(publicacao__especialidade__nome__iexact=especialidade)
+        return listar_registros_fila_publicada(
+            params=self.request.query_params,
+            user=self.request.user,
         )
 
     @extend_schema(
         tags=['Fila Publica'],
         summary='Listar registros da publicacao mais recente da fila',
         description=(
-            'Retorna somente os registros da publicacao publicada mais recente '
-            'de cada especialidade. A especialidade pode ser informada pelo ID, '
-            'slug ou nome exato.'
+            'Retorna somente os registros visiveis da publicacao publicada mais '
+            'recente de cada especialidade, com dados pessoais mascarados. '
+            'Filtros por CPF completo e CNS completo (15 digitos) sao restritos '
+            'a usuarios administrativos.'
         ),
-        parameters=[
-            OpenApiParameter(
-                'especialidade',
-                str,
-                description='ID, slug ou nome exato da especialidade.',
-            ),
-            OpenApiParameter(
-                'especialidade_tipo',
-                str,
-                description='Consulta ou Exame. Alias: categoria.',
-            ),
-            OpenApiParameter(
-                'tipo',
-                str,
-                description='Solicitadas, Pendentes ou Baixadas.',
-            ),
-            OpenApiParameter(
-                'situacao',
-                str,
-                description='Situacao da solicitacao, como Solicitado ou Agendado.',
-            ),
-            OpenApiParameter(
-                'prioridade',
-                int,
-                description='Prioridade 1, 2 ou 3.',
-            ),
-        ],
+        parameters=FILA_LISTA_OPENAPI_PARAMETERS,
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
 
+
+class RegistroFilaExportarPDFView(APIView):
+    permission_classes = [AllowAny]
+    throttle_scope = 'fila_exportacao'
+
+    @extend_schema(
+        tags=['Fila Publica'],
+        summary='Exportar lista de espera filtrada em PDF',
+        description=(
+            'Gera e retorna em PDF a lista de espera vigente correspondente aos '
+            'filtros informados, mantendo todos os dados pessoais mascarados. '
+            'Filtros por CPF completo e CNS completo (15 digitos) sao restritos '
+            'a usuarios administrativos.'
+        ),
+        parameters=FILA_LISTA_OPENAPI_PARAMETERS,
+        responses={(200, 'application/pdf'): OpenApiTypes.BINARY},
+    )
+    def get(self, request):
+        registros, filtros_seguros = consultar_registros_fila_publicada(
+            params=request.query_params,
+            user=request.user,
+        )
+        pdf_bytes = gerar_pdf_lista_espera(
+            registros=registros,
+            filtros_aplicados=filtros_seguros,
+        )
+
+        timestamp = timezone.localtime().strftime('%Y%m%d-%H%M')
+        response = HttpResponse(pdf_bytes, content_type='application/pdf')
+        response['Content-Disposition'] = (
+            f'attachment; filename="lista-espera-{timestamp}.pdf"'
+        )
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
 
 class CidadaoRegistroFilaListView(ListAPIView):
     serializer_class = RegistroFilaSerializer
