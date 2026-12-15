@@ -38,6 +38,8 @@ export const apiRoutes = {
     "/api/admin/filas/especialidades/",
   filaRegistros:
     process.env.NEXT_PUBLIC_FILA_REGISTROS_PATH ?? "/api/filas/registros/",
+  filaExportarPDF:
+    process.env.NEXT_PUBLIC_FILA_EXPORTAR_PATH ?? "/api/filas/registros/exportar/",
   filaEspecialidades:
     process.env.NEXT_PUBLIC_FILA_ESPECIALIDADES_PATH ??
     "/api/filas/especialidades/",

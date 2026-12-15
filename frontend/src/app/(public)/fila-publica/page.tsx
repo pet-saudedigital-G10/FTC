@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Search, Printer, SlidersHorizontal } from "lucide-react";
+import { filaQuery, formatDateBR } from "@/lib/fila";
 import { apiFetch, onlyDigits } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
 import type {
@@ -35,16 +36,6 @@ type PosicaoResult = {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatDate(value: string) {
-  try {
-    return new Intl.DateTimeFormat("pt-BR").format(
-      new Date(`${value}T00:00:00`),
-    );
-  } catch {
-    return value;
-  }
-}
 
 function formatCpf(value: string) {
   const d = onlyDigits(value).slice(0, 11);
@@ -311,7 +302,7 @@ function AbaIndividual() {
                           {fila.competencia}
                         </td>
                         <td className="py-3 text-slate-600">
-                          {formatDate(fila.data_solicitacao)}
+                          {formatDateBR(fila.data_solicitacao)}
                         </td>
                       </tr>
                     ))}
@@ -342,59 +333,48 @@ function AbaListaGeral({
   loadingEspecialidades: boolean;
   especialidadesError: string;
 }) {
-  const [especialidade, setEspecialidade] = useState("");
-  const [tipo, setTipo] = useState("");
-  const [situacao, setSituacao] = useState("");
-  const [prioridade, setPrioridade] = useState("");
-  const [registros, setRegistros] = useState<RegistroFila[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  const [error, setError] = useState("");
+  const [filters, setFilters] = useState({
+    especialidade: "",
+    tipo: "",
+    situacao: "",
+    prioridade: "",
+  });
+  const { especialidade, tipo, situacao, prioridade } = filters;
+  const [result, setResult] = useState<{
+    registros: RegistroFila[];
+    error: string;
+  } | null>(null);
+  const registros = result?.registros ?? [];
+  const error = result?.error ?? "";
+  const isSearching = Boolean(especialidade) && result === null;
+  const hasSearched = result !== null && !error;
+
+  function updateFilter(key: keyof typeof filters, value: string) {
+    setFilters((current) => ({ ...current, [key]: value }));
+    setResult(null);
+  }
 
   useEffect(() => {
-    if (!especialidade) {
-      setRegistros([]);
-      setError("");
-      setHasSearched(false);
-      setIsSearching(false);
-      return;
-    }
+    if (!filters.especialidade) return;
 
-    let active = true;
-    const params = new URLSearchParams({ especialidade });
-    if (tipo) params.set("tipo", tipo);
-    if (situacao) params.set("situacao", situacao);
-    if (prioridade) params.set("prioridade", prioridade);
-
-    setError("");
-    setRegistros([]);
-    setIsSearching(true);
-    setHasSearched(false);
-
-    apiFetch<RegistroFila[]>(
-      `${apiRoutes.filaRegistros}?${params.toString()}`,
-      { cache: "no-store" },
-    )
+    const controller = new AbortController();
+    apiFetch<RegistroFila[]>(apiRoutes.filaRegistros + filaQuery(filters), {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then((data) => {
-        if (!active) return;
-        setRegistros(data);
-        setHasSearched(true);
+        if (!controller.signal.aborted) setResult({ registros: data, error: "" });
       })
       .catch((err) => {
-        if (!active) return;
-        setError(
-          err instanceof Error ? err.message : "Não foi possível carregar a lista.",
-        );
-        setRegistros([]);
-      })
-      .finally(() => {
-        if (active) setIsSearching(false);
+        if (controller.signal.aborted) return;
+        setResult({
+          registros: [],
+          error: err instanceof Error ? err.message : "Não foi possível carregar a lista.",
+        });
       });
 
-    return () => {
-      active = false;
-    };
-  }, [especialidade, tipo, situacao, prioridade]);
+    return () => controller.abort();
+  }, [filters]);
 
   const tiposOpcoes = opcoes?.tipos ?? [];
   const situacoesOpcoes = opcoes?.situacoes ?? [];
@@ -407,7 +387,7 @@ function AbaListaGeral({
         <FilterSelect
           label="Especialidade"
           value={especialidade}
-          onChange={setEspecialidade}
+          onChange={(value) => updateFilter("especialidade", value)}
           options={especialidades.map((item) => ({
             value: item.id,
             label: `${item.nome} — ${item.tipo_display}`,
@@ -420,21 +400,21 @@ function AbaListaGeral({
         <FilterSelect
           label="Tipo"
           value={tipo}
-          onChange={setTipo}
+          onChange={(value) => updateFilter("tipo", value)}
           options={tiposOpcoes}
           placeholder="Todos"
         />
         <FilterSelect
           label="Situação"
           value={situacao}
-          onChange={setSituacao}
+          onChange={(value) => updateFilter("situacao", value)}
           options={situacoesOpcoes}
           placeholder="Todas"
         />
         <FilterSelect
           label="Prioridade"
           value={prioridade}
-          onChange={setPrioridade}
+          onChange={(value) => updateFilter("prioridade", value)}
           options={prioridadesOpcoes}
           placeholder="Todas as prioridades"
         />
@@ -452,13 +432,8 @@ function AbaListaGeral({
             type="button"
             title="Limpar filtros"
             onClick={() => {
-              setEspecialidade("");
-              setTipo("");
-              setSituacao("");
-              setPrioridade("");
-              setRegistros([]);
-              setHasSearched(false);
-              setError("");
+              setFilters({ especialidade: "", tipo: "", situacao: "", prioridade: "" });
+              setResult(null);
             }}
             className="inline-flex items-center justify-center rounded border border-slate-300 p-2.5 text-slate-600 hover:bg-slate-50 transition-colors"
           >
@@ -544,7 +519,7 @@ function AbaListaGeral({
                       {reg.codigo_solicitacao}
                     </td>
                     <td className="py-3 text-slate-600">
-                      {formatDate(reg.data_solicitacao)}
+                      {formatDateBR(reg.data_solicitacao)}
                     </td>
                   </tr>
                 ))}

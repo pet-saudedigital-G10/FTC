@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ftc.core.masking import mask_cns, mask_cpf
-from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
+from ftc.models import Especialidade, PublicacaoFila, RegistroFila
 
 
 SITUACOES_ATIVAS = (
@@ -159,55 +159,39 @@ class FiltrosFilaPublicada:
 def _parse_filtros_fila(*, params, user=None) -> FiltrosFilaPublicada:
     especialidade = (params.get('especialidade') or '').strip() or None
 
-    especialidade_tipo_raw = (
-        params.get('especialidade_tipo') or params.get('categoria') or ''
-    ).strip()
-    especialidade_tipo = (
-        resolver_choice(
-            especialidade_tipo_raw,
-            Especialidade.Tipo.choices,
-            'especialidade_tipo',
-        )
-        if especialidade_tipo_raw
-        else None
+    especialidade_tipo = resolver_choice(
+        (params.get('especialidade_tipo') or params.get('categoria') or '').strip(),
+        Especialidade.Tipo.choices,
+        'especialidade_tipo',
     )
-
-    tipo_raw = (params.get('tipo') or '').strip()
-    tipo = (
-        resolver_choice(tipo_raw, RegistroFila.Tipo.choices, 'tipo')
-        if tipo_raw
-        else None
+    tipo = resolver_choice(
+        (params.get('tipo') or '').strip(), RegistroFila.Tipo.choices, 'tipo'
     )
-
-    situacao_raw = (params.get('situacao') or '').strip()
-    situacao = (
-        resolver_choice(
-            situacao_raw,
-            RegistroFila.Situacao.choices,
-            'situacao',
-        )
-        if situacao_raw
-        else None
+    situacao = resolver_choice(
+        (params.get('situacao') or '').strip(), RegistroFila.Situacao.choices, 'situacao'
     )
 
     prioridade = None
     prioridade_raw = (params.get('prioridade') or '').strip()
     if prioridade_raw:
         try:
-            prioridade = int(prioridade_raw)
+            prioridade = RegistroFila.Prioridade(int(prioridade_raw))
         except ValueError as exc:
             raise ValidationError({
-                'prioridade': 'Prioridade deve ser 1, 2 ou 3.'
+                'prioridade': 'Prioridade deve ser 1, 2, 3 ou 4.'
             }) from exc
-
-        if prioridade not in RegistroFila.Prioridade.values:
-            raise ValidationError({
-                'prioridade': 'Prioridade deve ser 1, 2 ou 3.'
-            })
 
     codigo_solicitacao = (
         params.get('codigo_solicitacao') or params.get('protocolo') or ''
     ).strip() or None
+
+    for campo, valor, modelo, atributo in (
+        ('especialidade', especialidade, Especialidade, 'nome'),
+        ('codigo_solicitacao', codigo_solicitacao, RegistroFila, 'codigo_solicitacao'),
+    ):
+        limite = modelo._meta.get_field(atributo).max_length
+        if valor and len(valor) > limite:
+            raise ValidationError({campo: f'Informe no máximo {limite} caracteres.'})
 
     ano_de_raw = (params.get('ano_nascimento_de') or '').strip()
     ano_nascimento_de = (
@@ -288,7 +272,7 @@ def _filtrar_especialidade(
     queryset: QuerySet[RegistroFila],
     especialidade: str,
 ) -> QuerySet[RegistroFila]:
-    if especialidade.isdigit():
+    if especialidade.isdecimal():
         return queryset.filter(publicacao__especialidade_id=int(especialidade))
 
     return queryset.filter(
@@ -297,13 +281,7 @@ def _filtrar_especialidade(
     )
 
 
-def consultar_registros_fila_publicada(
-    *,
-    params,
-    user=None,
-) -> tuple[QuerySet[RegistroFila], list[tuple[str, str]]]:
-    filtros = _parse_filtros_fila(params=params, user=user)
-
+def _registros_vigentes() -> QuerySet[RegistroFila]:
     publicacao_mais_recente = (
         PublicacaoFila.objects
         .filter(
@@ -315,7 +293,7 @@ def consultar_registros_fila_publicada(
         .order_by('-competencia', '-versao', '-publicada_em', '-pk')
         .values('pk')[:1]
     )
-    queryset = (
+    return (
         RegistroFila.objects.visiveis()
         .filter(
             publicacao_id=Subquery(publicacao_mais_recente),
@@ -323,9 +301,18 @@ def consultar_registros_fila_publicada(
             publicacao__inativado_em__isnull=True,
             publicacao__especialidade__ativo=True,
         )
-        .select_related('publicacao', 'publicacao__especialidade')
-        .order_by('publicacao__especialidade__nome', 'posicao')
+        .select_related('publicacao__especialidade')
     )
+
+
+def consultar_registros_fila_publicada(
+    *,
+    params,
+    user=None,
+) -> tuple[QuerySet[RegistroFila], list[tuple[str, str]]]:
+    filtros = _parse_filtros_fila(params=params, user=user)
+
+    queryset = _registros_vigentes().order_by('publicacao__especialidade__nome', 'posicao')
 
     if filtros.especialidade:
         queryset = _filtrar_especialidade(queryset, filtros.especialidade)
@@ -369,42 +356,17 @@ def listar_registros_fila_publicada(
 
 
 def get_posicoes_paciente_ativas(*, cpf: str) -> QuerySet[RegistroFila]:
-    try:
-        paciente = Paciente.objects.get(cpf=cpf)
-    except Paciente.DoesNotExist:
-        return RegistroFila.objects.none()
-
-    publicacao_mais_recente = (
-        PublicacaoFila.objects
-        .filter(
-            especialidade_id=OuterRef('publicacao__especialidade_id'),
-            status=PublicacaoFila.Status.PUBLICADA,
-            inativado_em__isnull=True,
-            especialidade__ativo=True,
-        )
-        .order_by('-competencia', '-versao')
-        .values('pk')[:1]
-    )
-
-    return RegistroFila.objects.visiveis().filter(
-        paciente=paciente,
-        publicacao_id=Subquery(publicacao_mais_recente),
-        publicacao__inativado_em__isnull=True,
-        publicacao__especialidade__ativo=True,
+    return _registros_vigentes().filter(
+        paciente__cpf=cpf,
         situacao__in=SITUACOES_ATIVAS,
-    ).select_related('paciente', 'publicacao__especialidade')
+    ).select_related('paciente')
 
 
 def get_registros_elegiveis_historico_paciente(*, cpf: str) -> QuerySet[RegistroFila]:
-    try:
-        paciente = Paciente.objects.get(cpf=cpf)
-    except Paciente.DoesNotExist:
-        return RegistroFila.objects.none()
-
     return (
         RegistroFila.objects
         .filter(
-            paciente=paciente,
+            paciente__cpf=cpf,
             publicacao__status__in=STATUS_PUBLICACOES_HISTORICO,
         )
         .select_related('paciente', 'publicacao', 'publicacao__especialidade')

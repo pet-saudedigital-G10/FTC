@@ -1,6 +1,7 @@
 import shutil
 import tempfile
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -8,6 +9,8 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Table
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -99,6 +102,58 @@ class AtualizacaoFilaAPITests(APITestCase):
             content_type='application/pdf',
         )
 
+    def pdf_prioridades(self, prioridades):
+        tabela = [
+            ['CONSULTA EM PEDIATRIA'] + [''] * 7,
+            ['DATA DA SOLICITACAO', 'NOME DO USUARIO', 'ANO DE NASCIMENTO',
+             'CPF', 'SEXO DO USUARIO', 'PRIORIDADE', 'COD. SOLICITACAO', 'POSICAO NA FILA'],
+        ]
+        for posicao, nivel in enumerate(prioridades, 1):
+            tabela.append([
+                '01/04/2026', 'Ana Maria', '1990', '11122233344', 'F', nivel,
+                str(100000000 + posicao), str(posicao),
+            ])
+        buffer = BytesIO()
+        canvas = Canvas(buffer, pagesize=(1300, 500))
+        grid = Table(tabela, style=[('GRID', (0, 0), (-1, -1), 1, 'black')])
+        grid.wrapOn(canvas, 1280, 480)
+        grid.drawOn(canvas, 10, 10)
+        canvas.save()
+        return self.arquivo(buffer.getvalue())
+
+    def test_importa_e_filtra_quatro_prioridades_em_pdf_real(self):
+        opcoes = self.client.get(reverse('fila-opcoes')).json()['prioridades']
+        self.assertEqual([item['value'] for item in opcoes], [1, 2, 3, 4])
+        self.assertEqual(opcoes[-1]['label'], '4 - Menor prioridade (P4)')
+        atualizar_fila_por_pdf(
+            arquivo=self.pdf_prioridades(['1', 'P2', '', '4 - Menor prioridade (P4)', '4']),
+            especialidade=self.especialidade,
+            competencia=date(2026, 4, 1),
+            importado_por=self.staff,
+        )
+        for nivel, posicoes in [(1, [1]), (2, [2]), (3, [3]), (4, [4, 5])]:
+            with self.subTest(nivel=nivel):
+                resposta = self.client.get(reverse('fila-registro-list'), {
+                    'especialidade': self.especialidade.pk,
+                    'prioridade': nivel,
+                })
+                self.assertEqual(resposta.status_code, status.HTTP_200_OK)
+                self.assertEqual([r['posicao'] for r in resposta.data], posicoes)
+                self.assertTrue(all(r['prioridade'] == nivel for r in resposta.data))
+
+    def test_prioridade_invalida_preserva_publicacao(self):
+        with self.assertRaisesMessage(ErroImportacaoPDF, 'Prioridade inválida'):
+            atualizar_fila_por_pdf(
+                arquivo=self.pdf_prioridades(['P4', 'P5']),
+                especialidade=self.especialidade,
+                competencia=date(2026, 4, 1),
+                importado_por=self.staff,
+            )
+        self.anterior.refresh_from_db()
+        self.assertEqual(self.anterior.status, PublicacaoFila.Status.PUBLICADA)
+        resposta = self.client.get(reverse('fila-registro-list'), {'prioridade': 5})
+        self.assertEqual(resposta.status_code, status.HTTP_400_BAD_REQUEST)
+
     @patch(
         'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
@@ -132,6 +187,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(atual.competencia, date(2026, 4, 1))
         self.assertEqual(atual.importado_por, self.staff)
         self.assertEqual(atual.registros.count(), 2)
+        self.assertEqual(atual.registros.filter(prioridade=3).count(), 2)
 
         publica = self.client.get(
             reverse('fila-registro-list'),

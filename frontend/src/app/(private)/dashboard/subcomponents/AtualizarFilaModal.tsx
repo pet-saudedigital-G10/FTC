@@ -178,6 +178,10 @@ export function AtualizarFilaModal({
             <span className="text-sm font-medium text-[#002A58]">
               Relatório PDF da Regulação *
             </span>
+            <p className="text-xs text-slate-600">
+              Para vincular a solicitação ao histórico do paciente, inclua o CPF
+              completo no PDF. Linhas com apenas CNS ficam na fila pública.
+            </p>
             <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 px-4 py-5 text-center transition hover:border-[#004080] hover:bg-blue-50/30">
               {arquivo ? (
                 <div className="flex items-center gap-2 text-sm font-medium text-[#002A58]">

@@ -210,8 +210,6 @@ REST_FRAMEWORK = {
         ),
         'token_refresh': os.getenv('TOKEN_REFRESH_THROTTLE_RATE', '10/minute'),
         'fila_importacao': os.getenv('FILA_IMPORT_THROTTLE_RATE', '10/hour'),
-        'token_refresh': os.getenv('TOKEN_REFRESH_THROTTLE_RATE', '10/minute'),
-        'fila_importacao': os.getenv('FILA_IMPORT_THROTTLE_RATE', '10/hour'),
         'fila_exportacao': os.getenv('FILA_EXPORT_THROTTLE_RATE', '30/hour'),
     },
 }

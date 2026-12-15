@@ -11,7 +11,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
-from ftc.core.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_name, mask_queue_cns, mask_queue_cpf
 from ftc.models import (
     AuditoriaOperacao,
     Especialidade,
@@ -19,6 +19,7 @@ from ftc.models import (
     PublicacaoFila,
     RegistroFila,
 )
+from ftc.modules.fila.selectors import STATUS_PUBLICACOES_HISTORICO
 
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ def _mascarar_nome(valor):
     mascaradas = []
     for parte in partes:
         if '*' in parte:
-            mascaradas.append(parte.upper())
+            mascaradas.append(mask_name(parte).upper())
         elif len(parte) == 1:
             mascaradas.append(f'{parte.upper()}.')
         else:
@@ -72,22 +73,31 @@ def _mascarar_nome(valor):
     return ' '.join(mascaradas)
 
 
-def _extrair_cns_completo(valor):
-    texto = str(valor or '').strip()
-    if re.fullmatch(r'\d{15}', texto):
-        return texto
-    return None
+def _extrair_cpf(valor):
+    texto = re.sub(r'\s+', '', valor)
+    if re.fullmatch(r'[0-9]{11}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}', texto):
+        return _somente_digitos(texto)
+    if not texto or texto == '-' or '*' in texto:
+        return None
+    raise ErroImportacaoPDF('O PDF possui um registro com CPF inválido.')
 
 
-def _mascarar_cns(valor):
-    mascarado = mask_cns(valor)
-    if mascarado:
-        return mascarado
+PRIORIDADES_PDF = {
+    _normalizar_texto(rotulo): nivel
+    for nivel in RegistroFila.Prioridade
+    for rotulo in (
+        str(nivel.value), f'P{nivel.value}', nivel.label, nivel.rotulo_filtro,
+        nivel.descricao, f'{nivel.value} - {nivel.descricao}',
+        f'{nivel.descricao} (P{nivel.value})',
+    )
+}
 
-    digitos = _somente_digitos(valor)
-    if len(digitos) < 4:
-        raise ErroImportacaoPDF('O PDF possui um registro com CNS invalido.')
-    return f'***********{digitos[-4:]}'
+
+def _converter_prioridade(valor):
+    try:
+        return PRIORIDADES_PDF[_normalizar_texto(valor)]
+    except KeyError as exc:
+        raise ErroImportacaoPDF('Prioridade inválida. Informe um nível de 1 a 4.') from exc
 
 
 def _converter_sexo(valor):
@@ -110,18 +120,31 @@ def _converter_data(valor):
         ) from exc
 
 
-def _linha_cabecalho(celulas):
-    texto = ' | '.join(_normalizar_texto(celula) for celula in celulas)
-    campos = (
-        'DATA DA SOLICITACAO',
-        'NOME DO USUARIO',
-        'ANO DE NASCIMENTO',
-        'CNS DO USUARIO',
-        'SEXO DO USUARIO',
-        'COD. SOLICITACAO',
-        'POSICAO NA FILA',
-    )
-    return all(campo in texto for campo in campos)
+def _colunas_cabecalho(celulas):
+    campos = {
+        'data': 'DATA DA SOLICITACAO',
+        'nome': 'NOME DO USUARIO',
+        'ano': 'ANO DE NASCIMENTO',
+        'sexo': 'SEXO DO USUARIO',
+        'codigo': 'COD. SOLICITACAO',
+        'posicao': 'POSICAO NA FILA',
+        'prioridade': 'PRIORIDADE',
+        'cpf': 'CPF',
+        'cns': 'CNS',
+    }
+    colunas = {}
+    for indice, celula in enumerate(celulas):
+        titulo = _normalizar_texto(celula)
+        for chave, rotulo in campos.items():
+            if titulo == rotulo or titulo.startswith(rotulo + ' '):
+                if chave in colunas:
+                    raise ErroImportacaoPDF('O PDF possui colunas duplicadas.')
+                colunas[chave] = indice
+    if not {'data', 'nome', 'ano', 'sexo', 'codigo', 'posicao'} <= colunas.keys():
+        return None
+    if 'cpf' not in colunas and 'cns' not in colunas:
+        raise ErroImportacaoPDF('O PDF deve conter a coluna CPF ou CNS.')
+    return colunas
 
 
 def _titulo_compativel(titulos, especialidade):
@@ -130,17 +153,16 @@ def _titulo_compativel(titulos, especialidade):
     return any(nome in titulo and tipo in titulo for titulo in titulos)
 
 
-def _converter_linha(celulas, numero_pagina, numero_linha):
+def _converter_linha(celulas, colunas, numero_pagina, numero_linha):
     local = f'pagina {numero_pagina}, linha {numero_linha}'
-    if len(celulas) < 7:
-        raise ErroImportacaoPDF(
-            f'Tabela invalida na {local}: eram esperadas 7 colunas.'
-        )
+    if len(celulas) <= max(colunas.values()):
+        raise ErroImportacaoPDF(f'Tabela incompleta na {local}.')
+    campos = {chave: celulas[indice] for chave, indice in colunas.items()}
 
     try:
-        ano_nascimento = int(_somente_digitos(celulas[2]))
-        codigo = _somente_digitos(celulas[5])
-        posicao = int(_somente_digitos(celulas[6]))
+        ano_nascimento = int(_somente_digitos(campos['ano']))
+        codigo = _somente_digitos(campos['codigo'])
+        posicao = int(_somente_digitos(campos['posicao']))
     except ValueError as exc:
         raise ErroImportacaoPDF(f'Registro invalido na {local}.') from exc
 
@@ -153,16 +175,13 @@ def _converter_linha(celulas, numero_pagina, numero_linha):
         raise ErroImportacaoPDF(f'Posicao invalida na {local}.')
 
     try:
-        data_solicitacao = _converter_data(celulas[0])
-        nome_mascarado = _mascarar_nome(celulas[1])
-        cns_completo = _extrair_cns_completo(celulas[3])
-        paciente_por_cns = (
-            Paciente.objects.filter(cns=cns_completo).first()
-            if cns_completo
-            else None
-        )
-        cns_mascarado = _mascarar_cns(celulas[3])
-        sexo = _converter_sexo(celulas[4])
+        data_solicitacao = _converter_data(campos['data'])
+        nome_mascarado = _mascarar_nome(campos['nome'])
+        cpf = _extrair_cpf(campos.get('cpf', ''))
+        sexo = _converter_sexo(campos['sexo'])
+        prioridade = campos.get('prioridade')
+        if prioridade:
+            prioridade = _converter_prioridade(prioridade)
     except ErroImportacaoPDF as exc:
         raise ErroImportacaoPDF(f'{exc} Local: {local}.') from exc
 
@@ -170,13 +189,15 @@ def _converter_linha(celulas, numero_pagina, numero_linha):
         'data_solicitacao': data_solicitacao,
         'nome_mascarado': nome_mascarado,
         'ano_nascimento': ano_nascimento,
-        'cns_mascarado': cns_mascarado,
+        'cpf': cpf,
+        'cpf_mascarado': mask_queue_cpf(campos.get('cpf')),
+        'cns_mascarado': mask_queue_cns(campos.get('cns')),
         'sexo': sexo,
         'codigo_solicitacao': codigo,
         'posicao': posicao,
     }
-    if cns_completo is not None:
-        registro['paciente'] = paciente_por_cns
+    if prioridade:
+        registro['prioridade'] = prioridade
     return registro
 
 
@@ -184,7 +205,7 @@ def extrair_registros_pdf(arquivo, especialidade):
     """Extrai e valida por inteiro o relatorio tabular antes da publicacao."""
     registros = []
     titulos = []
-    cabecalho_encontrado = False
+    colunas = None
     max_paginas = settings.FILA_PDF_MAX_PAGES
     max_registros = settings.FILA_PDF_MAX_RECORDS
 
@@ -203,12 +224,13 @@ def extrair_registros_pdf(arquivo, especialidade):
                         celulas = [str(celula or '').strip() for celula in linha]
                         if not any(celulas):
                             continue
-                        if _linha_cabecalho(celulas):
-                            cabecalho_encontrado = True
-                            continue
-
-                        primeiro_campo = celulas[0]
-                        if not re.fullmatch(r'\d{2}/\d{2}/\d{4}', primeiro_campo):
+                        if not colunas or len(celulas) <= colunas['data'] or not re.fullmatch(
+                            r'\d{2}/\d{2}/\d{4}', celulas[colunas['data']]
+                        ):
+                            cabecalho = _colunas_cabecalho(celulas)
+                            if cabecalho:
+                                colunas = cabecalho
+                                continue
                             titulo = _normalizar_texto(' '.join(celulas))
                             campos_preenchidos = sum(bool(celula) for celula in celulas)
                             if campos_preenchidos == 1 and any(
@@ -222,7 +244,7 @@ def extrair_registros_pdf(arquivo, especialidade):
                             )
 
                         registros.append(
-                            _converter_linha(celulas, numero_pagina, numero_linha)
+                            _converter_linha(celulas, colunas, numero_pagina, numero_linha)
                         )
                         if len(registros) > max_registros:
                             raise ErroImportacaoPDF(
@@ -238,7 +260,7 @@ def extrair_registros_pdf(arquivo, especialidade):
     finally:
         arquivo.seek(0)
 
-    if not cabecalho_encontrado:
+    if not colunas:
         raise ErroImportacaoPDF(
             'O PDF nao contem o cabecalho esperado da lista de regulacao.'
         )
@@ -278,81 +300,37 @@ def calcular_hash_arquivo(arquivo):
 
 
 def _associar_pacientes_registros(registros, especialidade):
-    codigos = [registro['codigo_solicitacao'] for registro in registros]
-    anteriores_qs = (
-        RegistroFila.objects
-        .filter(
-            publicacao__especialidade=especialidade,
-            publicacao__status__in=(
-                PublicacaoFila.Status.PUBLICADA,
-                PublicacaoFila.Status.ARQUIVADA,
-            ),
-            codigo_solicitacao__in=codigos,
-        )
-        .select_related('paciente')
-    )
-
-    anteriores_por_codigo = {}
-    for anterior in anteriores_qs:
-        anteriores_por_codigo.setdefault(
-            anterior.codigo_solicitacao,
-            [],
-        ).append(anterior)
-
-    registros_resolvidos = []
+    # Somente o CPF completo identifica o paciente. O histórico pode vetar
+    # um vínculo conflitante, mas não identifica alguém por dados parciais.
+    cpfs = {item['cpf'] for item in registros if item.get('cpf')}
+    pacientes = Paciente.objects.only('id', 'cpf', 'cns').in_bulk(cpfs, field_name='cpf')
+    candidatos = {}
+    resolvidos = []
     for registro in registros:
         item = dict(registro)
-        cns_completo_informado = 'paciente' in item
-        paciente_cns = item.pop('paciente', None)
-        historico = anteriores_por_codigo.get(item['codigo_solicitacao'], [])
+        paciente = pacientes.get(item.pop('cpf', None))
+        item['paciente'] = paciente
+        if paciente:
+            # Não exiba o cartão de outra pessoa se o PDF tiver dados divergentes.
+            if item.get('cns_mascarado') != mask_queue_cns(paciente.cns):
+                item['cns_mascarado'] = ''
+            candidatos[item['codigo_solicitacao']] = item
+        resolvidos.append(item)
 
-        tem_divergencia = any(
-            ant.data_solicitacao != item['data_solicitacao']
-            or ant.cns_mascarado != item['cns_mascarado']
-            for ant in historico
-        )
-        pacientes_anteriores = {
-            ant.paciente_id: ant.paciente
-            for ant in historico
-            if ant.paciente_id is not None
-        }
-        tem_ambiguidade = len(pacientes_anteriores) > 1
-
-        paciente_resolvido = None
-        if cns_completo_informado:
-            if (
-                paciente_cns is not None
-                and not tem_divergencia
-                and not tem_ambiguidade
-                and (
-                    not pacientes_anteriores
-                    or paciente_cns.id in pacientes_anteriores
-                )
-            ):
-                paciente_resolvido = paciente_cns
-        else:
-            if (
-                not tem_divergencia
-                and not tem_ambiguidade
-                and len(pacientes_anteriores) == 1
-            ):
-                candidato = next(iter(pacientes_anteriores.values()))
-                if (
-                    not candidato.cns
-                    or mask_cns(candidato.cns) == item['cns_mascarado']
-                ):
-                    paciente_resolvido = candidato
-
-        item['paciente'] = paciente_resolvido
-        if (
-            paciente_resolvido is not None
-            and paciente_resolvido.cpf
-            and not item.get('cpf_mascarado')
+    anteriores = RegistroFila.objects.filter(
+        publicacao__especialidade=especialidade,
+        publicacao__status__in=STATUS_PUBLICACOES_HISTORICO,
+        codigo_solicitacao__in=candidatos.keys(),
+    ).order_by().values_list('codigo_solicitacao', 'data_solicitacao', 'paciente_id')
+    for codigo, data, paciente_id in anteriores.iterator():
+        item = candidatos[codigo]
+        paciente = item['paciente']
+        if paciente and (
+            data != item['data_solicitacao']
+            or paciente_id not in (None, paciente.pk)
         ):
-            item['cpf_mascarado'] = mask_cpf(paciente_resolvido.cpf)
-        registros_resolvidos.append(item)
-
-    return registros_resolvidos
+            item['paciente'] = None
+    return resolvidos
 
 
 def atualizar_fila_por_pdf(
@@ -446,10 +424,12 @@ def atualizar_fila_por_pdf(
             publicacao.save(force_insert=True)
             nome_armazenado = publicacao.arquivo_original.name
 
+            for registro in registros_vinculados:
+                registro.setdefault('prioridade', prioridade)
+
             RegistroFila.objects.bulk_create([
                 RegistroFila(
                     publicacao=publicacao,
-                    prioridade=prioridade,
                     tipo=tipo,
                     situacao=situacao,
                     **registro,

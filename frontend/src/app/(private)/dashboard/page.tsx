@@ -11,6 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { filaQuery, formatDateBR } from "@/lib/fila";
 import { apiFetch } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
 import type {
@@ -43,10 +44,6 @@ const initialFilters: Filters = {
   prioridade: "",
 };
 
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat("pt-BR").format(new Date(`${value}T00:00:00`));
-}
-
 export default function DashboardPage() {
   const [especialidades, setEspecialidades] = useState<Especialidade[]>([]);
   const [opcoes, setOpcoes] = useState<FilaOpcoes | null>(null);
@@ -54,6 +51,7 @@ export default function DashboardPage() {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [loadingMetadata, setLoadingMetadata] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(true);
+  const [exportingPDF, setExportingPDF] = useState(false);
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
@@ -94,22 +92,20 @@ export default function DashboardPage() {
     };
   }, [reloadKey]);
 
+  const query = filaQuery(filters);
+
   useEffect(() => {
     let active = true;
     async function loadRecords() {
       setLoadingRecords(true);
       setError("");
-      const params = new URLSearchParams();
-      for (const [key, value] of Object.entries(filters)) {
-        if (value) params.set(key, value);
-      }
-      const path = `${apiRoutes.filaRegistros}${params.size ? `?${params}` : ""}`;
-
+      const path = apiRoutes.filaRegistros + query;
       try {
         const data = await apiFetch<RegistroFila[]>(path, { cache: "no-store" });
         if (active) setRegistros(data);
       } catch (requestError) {
         if (active) {
+          setRegistros([]);
           setError(
             requestError instanceof Error
               ? requestError.message
@@ -124,7 +120,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [filters, reloadKey]);
+  }, [query, reloadKey]);
 
   const summary = useMemo(
     () => ({
@@ -135,49 +131,6 @@ export default function DashboardPage() {
     }),
     [registros],
   );
-
-  const tiposMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const item of opcoes?.tipos ?? []) {
-      map[String(item.value)] = item.label;
-    }
-    return map;
-  }, [opcoes]);
-
-  const filtrosAtivosLabels = useMemo(() => {
-    const labels: string[] = [];
-    if (filters.especialidade) {
-      const esp = especialidades.find(
-        (item) => String(item.id) === filters.especialidade,
-      );
-      if (esp) labels.push(`Especialidade: ${esp.nome}`);
-    }
-    if (filters.especialidade_tipo) {
-      const cat = opcoes?.especialidade_tipos.find(
-        (item) => String(item.value) === filters.especialidade_tipo,
-      );
-      if (cat) labels.push(`Categoria: ${cat.label}`);
-    }
-    if (filters.tipo) {
-      const tipo = opcoes?.tipos.find(
-        (item) => String(item.value) === filters.tipo,
-      );
-      if (tipo) labels.push(`Tipo: ${tipo.label}`);
-    }
-    if (filters.situacao) {
-      const sit = opcoes?.situacoes.find(
-        (item) => String(item.value) === filters.situacao,
-      );
-      if (sit) labels.push(`Situação: ${sit.label}`);
-    }
-    if (filters.prioridade) {
-      const pri = opcoes?.prioridades.find(
-        (item) => String(item.value) === filters.prioridade,
-      );
-      if (pri) labels.push(`Prioridade: ${pri.label}`);
-    }
-    return labels;
-  }, [filters, especialidades, opcoes]);
 
   function updateFilter(name: keyof Filters, value: string) {
     setFilters((current) => ({ ...current, [name]: value }));
@@ -202,14 +155,16 @@ export default function DashboardPage() {
     setReloadKey((value) => value + 1);
   }
 
-  function handleExportarCSV() {
-    exportarRegistrosCSV(registros, tiposMap);
-  }
-
-  function handleExportarPDF() {
-    exportarRegistrosPDF(registros, tiposMap, {
-      filtrosAtivos: filtrosAtivosLabels,
-    });
+  async function handleExportarPDF() {
+    setExportingPDF(true);
+    setError("");
+    try {
+      await exportarRegistrosPDF(query);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Falha ao exportar o PDF.");
+    } finally {
+      setExportingPDF(false);
+    }
   }
 
   function handleEspecialidadeCriada(especialidade: Especialidade) {
@@ -263,7 +218,7 @@ export default function DashboardPage() {
           <Button
             type="button"
             variant="outline"
-            onClick={handleExportarCSV}
+            onClick={() => exportarRegistrosCSV(registros)}
             disabled={!canExport}
             className="gap-2 border-slate-300 text-[#002A58] hover:bg-slate-50"
           >
@@ -274,11 +229,11 @@ export default function DashboardPage() {
             type="button"
             variant="outline"
             onClick={handleExportarPDF}
-            disabled={!canExport}
+            disabled={!canExport || exportingPDF}
             className="gap-2 border-slate-300 text-[#002A58] hover:bg-slate-50"
           >
             <FileText className="h-4 w-4 text-[#004080]" />
-            Exportar PDF
+            {exportingPDF ? "Gerando PDF…" : "Exportar PDF"}
           </Button>
           <Button
             variant="outline"
@@ -419,7 +374,7 @@ export default function DashboardPage() {
                         {registro.situacao_display}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{formatDate(registro.data_solicitacao)}</td>
+                    <td className="px-4 py-3 text-slate-600">{formatDateBR(registro.data_solicitacao)}</td>
                     <td className="px-4 py-3 text-right">
                       <Button
                         type="button"

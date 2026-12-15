@@ -196,7 +196,7 @@ function canRefresh(path: string) {
     !path.includes("/logout/");
 }
 
-export async function apiFetch<TResponse>(
+async function apiResponse(
   path: string,
   options: RequestInit = {},
 ) {
@@ -207,15 +207,30 @@ export async function apiFetch<TResponse>(
     if (refreshed) response = await request(path, options);
   }
 
-  const body = await readBody(response);
   if (!response.ok) {
+    const body = await readBody(response);
     throw new ApiError(
       bodyMessage(body, "Não foi possível concluir a solicitação."),
       response.status,
       body,
     );
   }
-  return body as TResponse;
+  return response;
+}
+
+export async function apiFetch<TResponse>(
+  path: string,
+  options: RequestInit = {},
+) {
+  return (await readBody(await apiResponse(path, options))) as TResponse;
+}
+
+export async function apiFetchPDF(path: string) {
+  const response = await apiResponse(path, { cache: "no-store" });
+  if (!response.headers.get("content-type")?.startsWith("application/pdf")) {
+    throw new Error("O servidor não retornou um PDF válido.");
+  }
+  return response.blob();
 }
 
 export async function logout(path: string) {

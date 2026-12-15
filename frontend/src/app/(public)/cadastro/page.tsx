@@ -38,7 +38,7 @@ export default function CadastroCidadaoPage() {
       setFeedback("Informe um CPF válido com 11 dígitos.");
       return;
     }
-    if (cnsDigits.length !== 15) {
+    if (cnsDigits && cnsDigits.length !== 15) {
       setFeedback("Informe um CNS válido com 15 dígitos.");
       return;
     }
@@ -55,7 +55,7 @@ export default function CadastroCidadaoPage() {
         cache: "no-store",
         body: JSON.stringify({
           cpf: cpfDigits,
-          cns: cnsDigits,
+          cns: cnsDigits || undefined,
           password,
           password_confirmation: passwordConfirmation,
         }),
@@ -95,7 +95,7 @@ export default function CadastroCidadaoPage() {
           <p className="text-sm font-medium text-[#004080]">Área do cidadão</p>
           <h1 className="mt-1 text-2xl font-bold text-[#002A58]">Criar conta</h1>
           <p className="mt-2 text-sm leading-6 text-[#002A58]/70">
-            Use o CPF e o CNS de um paciente já cadastrado na rede de saúde.
+            Informe o CPF cadastrado na rede de saúde e crie uma senha.
           </p>
         </div>
 
@@ -103,6 +103,7 @@ export default function CadastroCidadaoPage() {
           <FormField label="CPF" htmlFor="cpf">
             <Input
               id="cpf"
+              required
               value={cpf}
               onChange={(event) => setCpf(formatCpf(event.target.value))}
               placeholder="000.000.000-00"
@@ -112,12 +113,12 @@ export default function CadastroCidadaoPage() {
             />
           </FormField>
 
-          <FormField label="CNS" htmlFor="cns">
+          <FormField label="CNS (opcional)" htmlFor="cns">
             <Input
               id="cns"
               value={cns}
               onChange={(event) => setCns(onlyDigits(event.target.value).slice(0, 15))}
-              placeholder="000000000000000"
+              placeholder="15 dígitos"
               inputMode="numeric"
               maxLength={15}
               autoComplete="off"
@@ -129,6 +130,7 @@ export default function CadastroCidadaoPage() {
               <Input
                 id="password"
                 type="password"
+                required
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 autoComplete="new-password"
@@ -138,6 +140,7 @@ export default function CadastroCidadaoPage() {
               <Input
                 id="password-confirmation"
                 type="password"
+                required
                 value={passwordConfirmation}
                 onChange={(event) => setPasswordConfirmation(event.target.value)}
                 autoComplete="new-password"

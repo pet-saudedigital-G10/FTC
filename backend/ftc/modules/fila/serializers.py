@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers
 
-from ftc.core.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_queue_cns, mask_queue_cpf, mask_queue_name
 from ftc.models import Especialidade, PublicacaoFila, RegistroFila
 from ftc.modules.fila.selectors import get_historico_solicitacao_paciente
 
@@ -18,7 +18,14 @@ ORIENTACAO_COMPROVANTE_POSICAO = (
 )
 
 
-class RegistroFilaPublicSerializer(serializers.ModelSerializer):
+class NomeFilaSerializer(serializers.ModelSerializer):
+    nome_mascarado = serializers.SerializerMethodField()
+
+    def get_nome_mascarado(self, obj: RegistroFila) -> str:
+        return mask_queue_name(obj.nome_mascarado)
+
+
+class RegistroFilaPublicSerializer(NomeFilaSerializer):
 
     especialidade = serializers.CharField(source='publicacao.especialidade.nome')
     tipo_especialidade = serializers.CharField(source='publicacao.especialidade.get_tipo_display')
@@ -94,7 +101,7 @@ class EspecialidadeCreateSerializer(serializers.ModelSerializer):
         return Especialidade.objects.create(slug=slug, **validated_data)
 
 
-class RegistroFilaSerializer(serializers.ModelSerializer):
+class RegistroFilaSerializer(NomeFilaSerializer):
     especialidade_id = serializers.IntegerField(
         source='publicacao.especialidade_id',
         read_only=True,
@@ -115,6 +122,15 @@ class RegistroFilaSerializer(serializers.ModelSerializer):
         source='publicacao.especialidade.get_tipo_display',
         read_only=True,
     )
+    cpf_mascarado = serializers.SerializerMethodField()
+    cns_mascarado = serializers.SerializerMethodField()
+
+    def get_cpf_mascarado(self, obj: RegistroFila) -> str:
+        return mask_queue_cpf(obj.cpf_mascarado)
+
+    def get_cns_mascarado(self, obj: RegistroFila) -> str:
+        return mask_queue_cns(obj.cns_mascarado)
+
     publicacao_id = serializers.IntegerField(source='publicacao.id', read_only=True)
     competencia = serializers.DateField(source='publicacao.competencia', read_only=True)
     versao = serializers.IntegerField(source='publicacao.versao', read_only=True)
@@ -163,11 +179,25 @@ class RegistroFilaSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class RegistroFilaComprovanteSerializer(RegistroFilaSerializer):
+class RegistroPacienteSerializer(RegistroFilaSerializer):
+    def get_nome_mascarado(self, obj: RegistroFila) -> str:
+        if obj.paciente and obj.paciente.nome_completo:
+            return mask_queue_name(obj.paciente.nome_completo)
+        return super().get_nome_mascarado(obj)
+
+    def get_cpf_mascarado(self, obj: RegistroFila) -> str:
+        if obj.paciente and obj.paciente.cpf:
+            return mask_queue_cpf(obj.paciente.cpf)
+        return super().get_cpf_mascarado(obj)
+
+    def get_cns_mascarado(self, obj: RegistroFila) -> str:
+        if obj.paciente and obj.paciente.cns:
+            return mask_queue_cns(obj.paciente.cns)
+        return super().get_cns_mascarado(obj)
+
+
+class RegistroFilaComprovanteSerializer(RegistroPacienteSerializer):
     sistema = serializers.SerializerMethodField()
-    nome_mascarado = serializers.SerializerMethodField()
-    cpf_mascarado = serializers.SerializerMethodField()
-    cns_mascarado = serializers.SerializerMethodField()
     emitido_em = serializers.SerializerMethodField()
     orientacao = serializers.SerializerMethodField()
 
@@ -181,21 +211,6 @@ class RegistroFilaComprovanteSerializer(RegistroFilaSerializer):
 
     def get_sistema(self, obj: RegistroFila) -> str:
         return SISTEMA_IDENTIFICACAO_FTC
-
-    def get_nome_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.nome_completo:
-            return mask_name(obj.paciente.nome_completo)
-        return mask_name(obj.nome_mascarado)
-
-    def get_cpf_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.cpf:
-            return mask_cpf(obj.paciente.cpf)
-        return mask_cpf(obj.cpf_mascarado) or obj.cpf_mascarado
-
-    def get_cns_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.cns:
-            return mask_cns(obj.paciente.cns)
-        return mask_cns(obj.cns_mascarado) or obj.cns_mascarado
 
     def get_emitido_em(self, obj: RegistroFila):
         return timezone.now()
@@ -255,30 +270,7 @@ class RegistroFilaHistoricoItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class RegistroFilaHistoricoSerializer(serializers.ModelSerializer):
-    especialidade_id = serializers.IntegerField(
-        source='publicacao.especialidade_id',
-        read_only=True,
-    )
-    especialidade_nome = serializers.CharField(
-        source='publicacao.especialidade.nome',
-        read_only=True,
-    )
-    especialidade_slug = serializers.CharField(
-        source='publicacao.especialidade.slug',
-        read_only=True,
-    )
-    especialidade_tipo = serializers.CharField(
-        source='publicacao.especialidade.tipo',
-        read_only=True,
-    )
-    especialidade_tipo_display = serializers.CharField(
-        source='publicacao.especialidade.get_tipo_display',
-        read_only=True,
-    )
-    nome_mascarado = serializers.SerializerMethodField()
-    cpf_mascarado = serializers.SerializerMethodField()
-    cns_mascarado = serializers.SerializerMethodField()
+class RegistroFilaHistoricoSerializer(RegistroPacienteSerializer):
     historico = serializers.SerializerMethodField()
 
     class Meta:
@@ -298,21 +290,6 @@ class RegistroFilaHistoricoSerializer(serializers.ModelSerializer):
             'historico',
         )
         read_only_fields = fields
-
-    def get_nome_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.nome_completo:
-            return mask_name(obj.paciente.nome_completo)
-        return mask_name(obj.nome_mascarado)
-
-    def get_cpf_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.cpf:
-            return mask_cpf(obj.paciente.cpf)
-        return mask_cpf(obj.cpf_mascarado) or obj.cpf_mascarado
-
-    def get_cns_mascarado(self, obj: RegistroFila) -> str:
-        if obj.paciente and obj.paciente.cns:
-            return mask_cns(obj.paciente.cns)
-        return mask_cns(obj.cns_mascarado) or obj.cns_mascarado
 
     def get_historico(self, obj: RegistroFila) -> list[dict]:
         registros = get_historico_solicitacao_paciente(registro=obj)

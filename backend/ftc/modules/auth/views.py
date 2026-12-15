@@ -60,7 +60,8 @@ class CidadaoUserCreateView(CreateAPIView):
         summary='Cadastrar conta de cidadao',
         description=(
             'Cria uma conta nao administrativa para um paciente previamente '
-            'cadastrado, depois de validar CPF e CNS.'
+            'cadastrado pelo CPF. O CNS é opcional e, se informado, deve '
+            'corresponder ao mesmo paciente.'
         ),
         responses={status.HTTP_201_CREATED: CidadaoUserSerializer},
     )
@@ -68,7 +69,7 @@ class CidadaoUserCreateView(CreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
-        paciente = Paciente.objects.get(cpf=user.get_username())
+        paciente = serializer.validated_data['paciente']
         response = CidadaoUserSerializer({
             'id': user.pk,
             'cpf': paciente.cpf,

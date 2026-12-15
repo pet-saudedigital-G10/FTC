@@ -180,6 +180,20 @@ class RegistroFila(models.Model):
         NIVEL_1 = 1, 'Prioridade 1'
         NIVEL_2 = 2, 'Prioridade 2'
         NIVEL_3 = 3, 'Prioridade 3'
+        NIVEL_4 = 4, 'Prioridade 4'
+
+        @property
+        def descricao(self):
+            return {
+                self.NIVEL_1: 'Maior gravidade',
+                self.NIVEL_2: 'Intermediária',
+                self.NIVEL_3: 'Sem risco imediato',
+                self.NIVEL_4: 'Menor prioridade',
+            }[self]
+
+        @property
+        def rotulo_filtro(self):
+            return f'{self.value} - {self.descricao} (P{self.value})'
 
     class Tipo(models.TextChoices):
         SOLICITADAS = 'SOLICITADAS', 'Solicitadas'
@@ -231,7 +245,7 @@ class RegistroFila(models.Model):
     prioridade = models.PositiveSmallIntegerField(
         choices=Prioridade.choices,
         default=Prioridade.NIVEL_3,
-        validators=[MinValueValidator(1), MaxValueValidator(3)],
+        validators=[MinValueValidator(1), MaxValueValidator(4)],
     )
     tipo = models.CharField(
         max_length=20,

@@ -11,6 +11,7 @@ from rest_framework.test import APITestCase
 
 from ftc.core.masking import mask_cns, mask_cpf, mask_name
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
+from ftc.modules.fila.services import gerar_pdf_lista_espera
 
 
 class ExportacaoListaEsperaPDFTests(APITestCase):
@@ -218,3 +219,43 @@ class ExportacaoListaEsperaPDFTests(APITestCase):
     def test_exportacao_com_parametro_invalido_retorna_400(self):
         response = self.client.get(self.url, {'ano_nascimento_de': 'invalido'})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_mascara_parcial_nao_expoe_dados_na_lista_ou_pdf(self):
+        registro = self.registro_pediatria
+        registro.nome_mascarado = 'J*** Silva'
+        registro.cns_mascarado = '*12345678901111'
+        registro.cpf_mascarado = self.cpf_real
+        registro.save()
+
+        lista = self.client.get(reverse('fila-registro-list'), {'protocolo': 'PED-100'})
+        self.assertEqual(lista.status_code, status.HTTP_200_OK)
+        item = lista.json()[0]
+        self.assertEqual(item['nome_mascarado'], 'J*** S****')
+        self.assertEqual(item['cns_mascarado'], mask_cns(self.cns_real))
+        self.assertEqual(item['cpf_mascarado'], mask_cpf(self.cpf_real))
+
+        texto = self._extrair_texto_pdf(self.client.get(self.url).content)
+        self.assertIn(item['nome_mascarado'], texto)
+        self.assertIn(item['cns_mascarado'], texto)
+        self.assertIn(item['tipo_display'], texto)
+        self.assertNotIn('Silva', texto)
+        self.assertNotIn('1234567890', texto)
+
+    def test_limita_filtros_de_texto_antes_de_gerar_pdf(self):
+        for campo, tamanho in [('especialidade', 256), ('protocolo', 51)]:
+            with self.subTest(campo=campo):
+                resposta = self.client.get(self.url, {campo: '9' * tamanho})
+                self.assertEqual(resposta.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_pdf_com_varias_paginas_repete_cabecalho_e_numera_paginas(self):
+        pdf = gerar_pdf_lista_espera(registros=[self.registro_pediatria] * 50)
+        with pdfplumber.open(io.BytesIO(pdf)) as documento:
+            total = len(documento.pages)
+            self.assertGreater(total, 1)
+            linhas = 0
+            for numero, pagina in enumerate(documento.pages, 1):
+                texto = pagina.extract_text()
+                self.assertIn('Protocolo', texto)
+                self.assertIn(f'Página {numero} de {total}', texto)
+                linhas += texto.count('PED-100')
+            self.assertEqual(linhas, 50)

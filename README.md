@@ -250,10 +250,20 @@ curl -X POST http://127.0.0.1:8000/api/admin/filas/atualizar/ \
   -F "observacao=Atualizacao mensal"
 ```
 
-O importador exige uma tabela com data da solicitação, nome do usuário, ano de
-nascimento, CNS, sexo, código da solicitação e posição. O título do relatório
-deve corresponder ao tipo e ao nome da especialidade selecionada. Nomes e CNS são
-mascarados novamente pela API antes da publicação.
+O importador lê data da solicitação, nome do usuário, ano de nascimento, CPF,
+sexo, código da solicitação e posição. A coluna CNS é opcional. O título deve
+corresponder ao tipo e ao nome da especialidade selecionada.
+
+A coluna opcional `Prioridade` define o nível de cada registro. O importador aceita
+os números de 1 a 4, os códigos P1 a P4 e os rótulos do filtro. Quando a coluna
+ou a célula está vazia, mantém o padrão P3. Um valor inválido impede a publicação
+e o sistema informa a página e a linha para correção.
+
+Somente o CPF completo, com ou sem pontuação, permite vincular uma linha a um
+paciente cadastrado. Se o CPF estiver ausente, mascarado ou sem correspondência,
+ou se o histórico da solicitação indicar outro paciente ou data, a linha fica
+sem vínculo pessoal. Relatórios antigos com apenas CNS continuam aceitos para
+a fila pública. O sistema mascara nome, CPF e CNS antes da publicação.
 
 O PDF inteiro é validado antes de qualquer troca. Em caso de sucesso, a publicação
 anterior da especialidade passa para `ARQUIVADA`, a nova passa para `PUBLICADA` e
@@ -297,13 +307,17 @@ Endpoints utilizados pelo frontend:
 - `GET /api/cidadao/filas/`;
 - `GET /api/filas/registros/<id>/comprovante/`.
 
-A conta pode ser criada pela API depois que o paciente já existir. O CPF e o CNS
-devem ser enviados sem pontuação e corresponder ao mesmo paciente:
+Para criar uma conta, informe o CPF de um paciente já cadastrado na rede de saúde,
+a senha e a confirmação. A API recebe o CPF com 11 dígitos, sem pontuação.
+O campo `cns` é opcional. Se informado, deve conter os 15 dígitos do CNS do mesmo
+paciente. Se já houver uma conta vinculada ao CPF, a API retorna HTTP 400 com
+a mensagem “Já existe uma conta com este CPF.” no campo `cpf`.
+
+Exemplo de cadastro sem CNS
 
 ```json
 {
   "cpf": "10000000001",
-  "cns": "700000000000001",
   "password": "NovaSenhaCidadao123!",
   "password_confirmation": "NovaSenhaCidadao123!"
 }
@@ -312,7 +326,7 @@ devem ser enviados sem pontuação e corresponder ao mesmo paciente:
 O endpoint cria somente contas comuns (`is_staff=False`). Contas administrativas
 continuam sendo cadastradas por um superusuário em `POST /api/admin/users/`.
 
-No frontend, o fluxo está disponível em `/cadastro`. Depois de validar CPF e CNS,
+No frontend, o fluxo está disponível em `/cadastro`. Depois de validar os dados,
 a conta é criada e o login é realizado automaticamente. A área `/acesso` lista
 somente as solicitações do cidadão autenticado e permite emitir o comprovante das
 solicitações ativas elegíveis. O comprovante usa a data de emissão, os dados

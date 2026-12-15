@@ -1,5 +1,3 @@
-import unicodedata
-
 from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -12,15 +10,13 @@ from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
+from ftc.models import Especialidade, PublicacaoFila, RegistroFila
 from ftc.modules.auth.permissions import IsCitizen
 from ftc.modules.fila.selectors import (
     consultar_registros_fila_publicada,
     get_posicoes_paciente_ativas,
     get_registros_elegiveis_historico_paciente,
     listar_registros_fila_publicada,
-    normalizar,
-    resolver_choice,
 )
 from ftc.modules.fila.serializers import (
     AtualizacaoFilaRespostaSerializer,
@@ -70,7 +66,8 @@ FILA_LISTA_OPENAPI_PARAMETERS = [
     OpenApiParameter(
         'prioridade',
         int,
-        description='Prioridade 1, 2 ou 3.',
+        enum=RegistroFila.Prioridade.values,
+        description='Nível de prioridade de 1 a 4.',
     ),
     OpenApiParameter(
         'codigo_solicitacao',
@@ -107,6 +104,7 @@ FILA_LISTA_OPENAPI_PARAMETERS = [
     ),
 ]
 
+
 class ConsultaPosicaoFilaAPIView(APIView):
     permission_classes = [AllowAny]
 
@@ -120,37 +118,13 @@ class ConsultaPosicaoFilaAPIView(APIView):
             )
 
         registros = get_posicoes_paciente_ativas(cpf=cpf)
-        serializer = RegistroFilaPublicSerializer(registros, many=True)
+        filas = RegistroFilaPublicSerializer(registros, many=True).data
 
         return Response({
-            'encontrado': registros.exists(),
-            'filas': serializer.data,
+            'encontrado': bool(filas),
+            'filas': filas,
         }, status=status.HTTP_200_OK)
 
-
-def normalizar(valor):
-    if valor is None:
-        return ''
-    texto = str(valor).strip()
-    texto = unicodedata.normalize('NFKD', texto)
-    texto = ''.join(char for char in texto if not unicodedata.combining(char))
-    texto = texto.upper().replace('-', ' ').replace('_', ' ')
-    return ' '.join(texto.split())
-
-
-def resolver_choice(valor, choices, nome_parametro):
-    if valor in (None, ''):
-        return None
-
-    alvo = normalizar(valor)
-    for codigo, label in choices:
-        if alvo in {normalizar(codigo), normalizar(label)}:
-            return codigo
-
-    opcoes = ', '.join(label for _, label in choices)
-    raise ValidationError({
-        nome_parametro: f'Valor invalido. Use uma destas opcoes: {opcoes}.'
-    })
 
 class RegistroFilaListView(ListAPIView):
     serializer_class = RegistroFilaSerializer
@@ -212,16 +186,16 @@ class RegistroFilaExportarPDFView(APIView):
         response['X-Content-Type-Options'] = 'nosniff'
         return response
 
+
 class CidadaoRegistroFilaListView(ListAPIView):
     serializer_class = RegistroFilaSerializer
     permission_classes = [IsCitizen]
 
     def get_queryset(self):
-        paciente = Paciente.objects.get(cpf=self.request.user.get_username())
         return (
             RegistroFila.objects.visiveis()
             .filter(
-                paciente=paciente,
+                paciente__cpf=self.request.user.get_username(),
                 publicacao__status=PublicacaoFila.Status.PUBLICADA,
                 publicacao__inativado_em__isnull=True,
                 publicacao__especialidade__ativo=True,
@@ -249,9 +223,6 @@ class RegistroFilaComprovanteView(RetrieveAPIView):
             )
             .exclude(situacao=RegistroFila.Situacao.AGENDADO)
             .filter(
-                publicacao__status=PublicacaoFila.Status.PUBLICADA,
-                publicacao__inativado_em__isnull=True,
-                posicao__isnull=False,
                 posicao__gte=1,
             )
             .order_by('id')
@@ -347,8 +318,8 @@ class FilaOpcoesView(APIView):
                 for value, label in RegistroFila.Situacao.choices
             ],
             'prioridades': [
-                {'value': value, 'label': label}
-                for value, label in RegistroFila.Prioridade.choices
+                {'value': nivel.value, 'label': nivel.rotulo_filtro}
+                for nivel in RegistroFila.Prioridade
             ],
         })
 

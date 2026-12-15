@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import re
 from collections.abc import Iterable
 from xml.sax.saxutils import escape
 
@@ -11,40 +10,14 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
-from ftc.core.masking import mask_cns, mask_name
+from ftc.core.masking import mask_queue_cns, mask_queue_name
 from ftc.models import RegistroFila
 
 
 SISTEMA_TITULO = 'Fila Transparente Cidadã (FTC)'
 SUBTITULO_EXPORTACAO = 'Exportação da Lista de Espera (Dados Mascarados - LGPD)'
-
-
-def _garantir_nome_mascarado(valor: str | None) -> str:
-    texto = (valor or '').strip()
-    if not texto:
-        return '-'
-    if '*' in texto or re.fullmatch(r'([A-Za-zÀ-ÖØ-öø-ÿ]\.\s*)+', texto):
-        return texto
-    return mask_name(texto) or '-'
-
-
-def _garantir_cns_mascarado(valor: str | None) -> str:
-    texto = (valor or '').strip()
-    if not texto:
-        return '-'
-    if '*' in texto:
-        return texto
-
-    mascarado = mask_cns(texto)
-    if mascarado:
-        return mascarado
-
-    digitos = re.sub(r'\D', '', texto)
-    if len(digitos) >= 4:
-        return f"{'*' * 11}{digitos[-4:]}"
-    return '-'
 
 
 class _NumberedCanvas(canvas.Canvas):
@@ -201,6 +174,7 @@ def gerar_pdf_lista_espera(
                 'Paciente (mascarado)',
                 'Ano',
                 'CNS (mascarado)',
+                'Tipo',
                 'Prioridade',
                 'Situação',
             )
@@ -219,8 +193,8 @@ def gerar_pdf_lista_espera(
                 if registro.ano_nascimento is not None
                 else '-'
             )
-            nome_texto = _garantir_nome_mascarado(registro.nome_mascarado)
-            cns_texto = _garantir_cns_mascarado(registro.cns_mascarado)
+            nome_texto = mask_queue_name(registro.nome_mascarado) or '-'
+            cns_texto = mask_queue_cns(registro.cns_mascarado) or '-'
 
             linhas.append([
                 Paragraph(str(registro.posicao), estilo_celula),
@@ -231,6 +205,7 @@ def gerar_pdf_lista_espera(
                 Paragraph(escape(nome_texto), estilo_celula),
                 Paragraph(ano_texto, estilo_celula),
                 Paragraph(escape(cns_texto), estilo_celula),
+                Paragraph(escape(registro.get_tipo_display()), estilo_celula),
                 Paragraph(
                     escape(registro.get_prioridade_display()),
                     estilo_celula,
@@ -244,18 +219,19 @@ def gerar_pdf_lista_espera(
         # Largura util em A4 paisagem (297mm - 24mm margens = 273mm)
         larguras_colunas = [
             14 * mm,  # Pos.
-            48 * mm,  # Especialidade
+            40 * mm,  # Especialidade
             18 * mm,  # Comp.
             22 * mm,  # Data Solic.
             28 * mm,  # Protocolo
-            43 * mm,  # Paciente (mascarado)
+            31 * mm,  # Paciente (mascarado)
             13 * mm,  # Ano
             33 * mm,  # CNS (mascarado)
+            20 * mm,  # Tipo
             20 * mm,  # Prioridade
             34 * mm,  # Situacao
         ]
 
-        tabela = Table(linhas, colWidths=larguras_colunas, repeatRows=1)
+        tabela = LongTable(linhas, colWidths=larguras_colunas, repeatRows=1)
         tabela.setStyle(
             TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1E3A5F')),

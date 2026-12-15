@@ -19,18 +19,18 @@ CABECALHO_PDF = [
     'DATA DA SOLICITACAO',
     'NOME DO USUARIO',
     'ANO DE NASCIMENTO DO USUARIO',
-    'CNS DO USUARIO',
+    'CPF DO USUARIO',
     'SEXO DO USUARIO',
     'COD. SOLICITACAO',
     'POSICAO NA FILA',
 ]
 
 
-def _mock_documento_pdf(linhas_dados, titulo='CONSULTA EM PEDIATRIA'):
+def _mock_documento_pdf(linhas_dados, titulo='CONSULTA EM PEDIATRIA', cabecalho=CABECALHO_PDF):
     pagina = MagicMock()
     pagina.extract_tables.return_value = [[
         [titulo, '', '', '', '', '', ''],
-        CABECALHO_PDF,
+        cabecalho,
         *linhas_dados,
     ]]
     documento = MagicMock()
@@ -97,7 +97,52 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         )
 
     @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
-    def test_associacao_por_cns_completo_15_digitos_antes_do_mascaramento(
+    def test_cns_completo_sozinho_nao_vincula_paciente(self, abrir_pdf):
+        cabecalho = CABECALHO_PDF.copy()
+        cabecalho[3] = 'CNS DO USUARIO'
+        abrir_pdf.return_value = _mock_documento_pdf([
+            ['10/03/2026', 'Maria', '1990', self.paciente_1.cns, 'F', '100', '1'],
+        ], cabecalho=cabecalho)
+        self.client.force_authenticate(user=self.staff)
+        resposta = self.client.post(reverse('admin-fila-atualizar'), {
+            'arquivo': self._arquivo_pdf(),
+            'especialidade': self.pediatria.pk,
+            'competencia': '2026-04',
+        }, format='multipart')
+        self.assertEqual(resposta.status_code, status.HTTP_201_CREATED)
+        registro = RegistroFila.objects.get()
+        self.assertIsNone(registro.paciente_id)
+        self.assertEqual(registro.cns_mascarado, mask_cns(self.paciente_1.cns))
+
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
+    def test_somente_cpf_determina_vinculo_quando_ha_duas_colunas(self, abrir_pdf):
+        self.paciente_1.cns = None
+        self.paciente_1.save(update_fields=['cns'])
+        cabecalho = CABECALHO_PDF.copy()
+        cabecalho.insert(3, 'CNS')
+        abrir_pdf.return_value = _mock_documento_pdf([
+            ['10/03/2026', 'Maria', '1990', self.paciente_2.cns, self.paciente_1.cpf,
+             'F', '100', '1'],
+            ['10/03/2026', 'Marta', '1990', self.paciente_2.cns, '',
+             'F', '101', '2'],
+            ['10/03/2026', 'Marta', '1990', '', self.paciente_2.cpf,
+             'F', '102', '3'],
+        ], cabecalho=cabecalho)
+        self.client.force_authenticate(user=self.staff)
+        resposta = self.client.post(reverse('admin-fila-atualizar'), {
+            'arquivo': self._arquivo_pdf(),
+            'especialidade': self.pediatria.pk,
+            'competencia': '2026-04',
+        }, format='multipart')
+        self.assertEqual(resposta.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(RegistroFila.objects.get(posicao=1).cns_mascarado, '')
+        self.assertEqual(
+            list(RegistroFila.objects.order_by('posicao').values_list('paciente_id', flat=True)),
+            [self.paciente_1.pk, None, self.paciente_2.pk],
+        )
+
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
+    def test_associacao_por_cpf_formatado_sem_cns(
         self,
         abrir_pdf,
     ):
@@ -106,7 +151,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '10/03/2026',
                 'Maria Jose da Silva',
                 '1990',
-                '700000000001234',
+                '111.222.333-44',
                 'FEMININO',
                 '100001001',
                 '1',
@@ -117,7 +162,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         resposta = self.client.post(
             reverse('admin-fila-atualizar'),
             {
-                'arquivo': self._arquivo_pdf('cns-completo'),
+                'arquivo': self._arquivo_pdf('cpf-completo'),
                 'especialidade': self.pediatria.pk,
                 'competencia': '2026-04',
             },
@@ -130,11 +175,11 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
             codigo_solicitacao='100001001',
         )
         self.assertEqual(registro.paciente, self.paciente_1)
-        self.assertEqual(registro.cns_mascarado, '***********1234')
+        self.assertEqual(registro.cns_mascarado, '')
         self.assertEqual(registro.cpf_mascarado, mask_cpf(self.paciente_1.cpf))
 
     @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
-    def test_heranca_segura_de_vinculo_entre_publicacoes_com_cns_mascarado(
+    def test_vinculo_entre_publicacoes_por_cpf_sem_cns(
         self,
         abrir_pdf,
     ):
@@ -166,7 +211,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '10/03/2026',
                 'M. J. D. S.',
                 '1990',
-                '700********1234',
+                self.paciente_1.cpf,
                 'FEMININO',
                 '100001001',
                 '2',
@@ -205,14 +250,14 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         self,
         abrir_pdf,
     ):
-        # Mesmo com cns_mascarado final 1234, iniciais, ano e sexo compativeis
+        # Mesmo com CPF parcial, iniciais, ano e sexo compativeis
         # com paciente_1 e paciente_2, nunca deve associar sem vinculo anterior
         abrir_pdf.return_value = _mock_documento_pdf([
             [
                 '10/03/2026',
                 'M. J. D. S.',
                 '1990',
-                '***********1234',
+                '***.***.***-44',
                 'FEMININO',
                 '100001002',
                 '1',
@@ -285,7 +330,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '10/02/2026',
                 'M. J.',
                 '1990',
-                '***********1234',
+                self.paciente_1.cpf,
                 'FEMININO',
                 '100001003',
                 '1',
@@ -339,7 +384,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '10/03/2026',
                 'M. J.',
                 '1990',
-                '***********1234',
+                '***.***.***-44',
                 'FEMININO',
                 '100001004',
                 '1',
@@ -365,7 +410,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
         self.assertIsNone(novo_registro.paciente)
 
     @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
-    def test_ausencia_de_associacao_quando_houver_divergencia_de_cns_ou_data(
+    def test_ausencia_de_associacao_quando_houver_divergencia_de_cpf_ou_data(
         self,
         abrir_pdf,
     ):
@@ -412,27 +457,27 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '11/03/2026',
                 'M. J.',
                 '1990',
-                '***********1234',
+                self.paciente_1.cpf,
                 'FEMININO',
                 '100001005',
                 '1',
             ],
-            # Divergencia de cns_mascarado (9999 vs 1234)
+            # CPF sem paciente cadastrado
             [
                 '10/03/2026',
                 'M. J.',
                 '1990',
-                '***********9999',
+                '22233344455',
                 'FEMININO',
                 '100001006',
                 '2',
             ],
-            # Conflito de vinculo: CNS completo de paciente_2 para solicitacao de paciente_1
+            # Conflito de vinculo: CPF completo de paciente_2 para solicitacao de paciente_1
             [
                 '10/03/2026',
                 'M. J.',
                 '1990',
-                '800000000001234',
+                self.paciente_2.cpf,
                 'FEMININO',
                 '100001007',
                 '3',
@@ -497,7 +542,7 @@ class AssociacaoPacienteImportacaoPDFTests(APITestCase):
                 '05/03/2026',
                 'M. J. D. S.',
                 '1990',
-                '***********1234',
+                self.paciente_1.cpf,
                 'FEMININO',
                 '100001008',
                 '3',

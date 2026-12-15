@@ -174,7 +174,6 @@ class CidadaoRegistrationTests(APITestCase):
     def registrar(self, **overrides):
         payload = {
             'cpf': self.cpf,
-            'cns': self.cns,
             'password': self.password,
             'password_confirmation': self.password,
         }
@@ -205,6 +204,29 @@ class CidadaoRegistrationTests(APITestCase):
         )
         self.assertEqual(login.status_code, status.HTTP_200_OK)
 
+    def test_cadastro_sem_cns_no_paciente(self):
+        self.paciente.cns = None
+        self.paciente.save(update_fields=['cns'])
+        self.assertEqual(self.registrar().status_code, status.HTTP_201_CREATED)
+
+    def test_cadastro_aceita_cns_em_branco(self):
+        self.assertEqual(self.registrar(cns='').status_code, status.HTTP_201_CREATED)
+        self.paciente.refresh_from_db()
+        self.assertEqual(self.paciente.cns, self.cns)
+
+    def test_cadastro_aceita_cns_correspondente(self):
+        self.assertEqual(self.registrar(cns=self.cns).status_code, status.HTTP_201_CREATED)
+
+    def test_cadastro_rejeita_cns_incompleto(self):
+        response = self.registrar(cns='123')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cns', response.data)
+
+    def test_cadastro_exige_paciente_existente(self):
+        response = self.registrar(cpf='99988877766')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('cpf', response.data)
+
     def test_cadastro_rejeita_cns_que_nao_corresponde_ao_cpf(self):
         response = self.registrar(cns='700000000000098')
 
@@ -225,4 +247,5 @@ class CidadaoRegistrationTests(APITestCase):
 
         self.assertEqual(primeira.status_code, status.HTTP_201_CREATED)
         self.assertEqual(segunda.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('cpf', segunda.data)
+        self.assertEqual(segunda.json()['cpf'], ['Já existe uma conta com este CPF.'])
+        self.assertEqual(get_user_model().objects.filter(username=self.cpf).count(), 1)
