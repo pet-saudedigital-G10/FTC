@@ -186,6 +186,29 @@ FILA_PDF_MAX_SIZE_BYTES = int(
 FILA_PDF_MAX_PAGES = int(os.getenv('FILA_PDF_MAX_PAGES', '200'))
 FILA_PDF_MAX_RECORDS = int(os.getenv('FILA_PDF_MAX_RECORDS', '50000'))
 
+# A integracao com o SISREG e configurada pela area administrativa. As URLs
+# ficam aqui para que a tela nunca decida para onde a credencial e enviada.
+SISREG_AMBIENTES = {
+    'homologacao': {
+        'sso': 'https://sso-hom.saude.gov.br',
+        'api': 'https://servicos-es-hmg.saude.gov.br',
+    },
+    'producao': {
+        'sso': 'https://sso.saude.gov.br',
+        'api': 'https://servicos-es.saude.gov.br',
+    },
+}
+SISREG_TIMEOUT_SECONDS = int(os.getenv('SISREG_TIMEOUT_SECONDS', '30'))
+SISREG_PAGE_SIZE = int(os.getenv('SISREG_PAGE_SIZE', '1000'))
+SISREG_MAX_RECORDS = int(os.getenv('SISREG_MAX_RECORDS', '50000'))
+
+if not 1 <= SISREG_PAGE_SIZE <= 10000:
+    raise ImproperlyConfigured('SISREG_PAGE_SIZE must be between 1 and 10000.')
+
+SISREG_PERMITIR_PUBLICACAO = os.getenv('SISREG_PERMITIR_PUBLICACAO', 'false').lower() == 'true'
+if SISREG_TIMEOUT_SECONDS <= 0 or SISREG_MAX_RECORDS <= 0:
+    raise ImproperlyConfigured('Os limites do SISREG devem ser positivos.')
+
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_AUTHENTICATION_CLASSES': [
@@ -210,6 +233,7 @@ REST_FRAMEWORK = {
         ),
         'token_refresh': os.getenv('TOKEN_REFRESH_THROTTLE_RATE', '10/minute'),
         'fila_importacao': os.getenv('FILA_IMPORT_THROTTLE_RATE', '10/hour'),
+        'sisreg': os.getenv('SISREG_THROTTLE_RATE', '60/hour'),
         'fila_exportacao': os.getenv('FILA_EXPORT_THROTTLE_RATE', '30/hour'),
     },
 }

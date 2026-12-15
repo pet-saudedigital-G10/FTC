@@ -24,6 +24,7 @@ from ftc.modules.fila.serializers import (
     EspecialidadeCreateSerializer,
     EspecialidadeSerializer,
     FilaOpcoesSerializer,
+    LinhaFilaPublicaSerializer,
     RegistroFilaComprovanteSerializer,
     RegistroFilaHistoricoSerializer,
     RegistroFilaPublicSerializer,
@@ -118,7 +119,11 @@ class ConsultaPosicaoFilaAPIView(APIView):
             )
 
         registros = get_posicoes_paciente_ativas(cpf=cpf)
-        filas = RegistroFilaPublicSerializer(registros, many=True).data
+        serializer = (
+            LinhaFilaPublicaSerializer if request.query_params.get('visao') == 'publica'
+            else RegistroFilaPublicSerializer
+        )
+        filas = serializer(registros, many=True).data
 
         return Response({
             'encontrado': bool(filas),
@@ -129,6 +134,11 @@ class ConsultaPosicaoFilaAPIView(APIView):
 class RegistroFilaListView(ListAPIView):
     serializer_class = RegistroFilaSerializer
     permission_classes = [AllowAny]
+
+    def get_serializer_class(self):
+        if self.request.query_params.get('visao') == 'publica':
+            return LinhaFilaPublicaSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
         return listar_registros_fila_publicada(
@@ -145,7 +155,10 @@ class RegistroFilaListView(ListAPIView):
             'Filtros por CPF completo e CNS completo (15 digitos) sao restritos '
             'a usuarios administrativos.'
         ),
-        parameters=FILA_LISTA_OPENAPI_PARAMETERS,
+        parameters=[
+            *FILA_LISTA_OPENAPI_PARAMETERS,
+            OpenApiParameter('visao', str, description='Use publica para as oito colunas da fila.'),
+        ],
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
@@ -356,18 +369,7 @@ class AtualizacaoFilaView(APIView):
         except ErroImportacaoPDF as exc:
             raise ValidationError({'arquivo': [str(exc)]}) from exc
 
-        publicacao = resultado.publicacao
-        resposta = AtualizacaoFilaRespostaSerializer({
-            'publicacao_id': publicacao.pk,
-            'especialidade_id': publicacao.especialidade_id,
-            'competencia': publicacao.competencia,
-            'versao': publicacao.versao,
-            'status': publicacao.status,
-            'registros_importados': resultado.registros_importados,
-            'publicacoes_substituidas': resultado.publicacoes_substituidas,
-            'importado_em': publicacao.importado_em,
-            'publicada_em': publicacao.publicada_em,
-        })
+        resposta = AtualizacaoFilaRespostaSerializer(resultado)
         return Response(resposta.data, status=status.HTTP_201_CREATED)
 
 

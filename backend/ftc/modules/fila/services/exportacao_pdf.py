@@ -187,7 +187,7 @@ def gerar_pdf_lista_espera(
                 f'{especialidade.nome} ({especialidade.get_tipo_display()})'
             )
             competencia_texto = f'{registro.publicacao.competencia:%m/%Y}'
-            data_texto = f'{registro.data_solicitacao:%d/%m/%Y}'
+            data_texto = registro.data_solicitacao.strftime('%d/%m/%Y') if registro.data_solicitacao else '-'
             ano_texto = (
                 str(registro.ano_nascimento)
                 if registro.ano_nascimento is not None
@@ -201,13 +201,13 @@ def gerar_pdf_lista_espera(
                 Paragraph(escape(especialidade_texto), estilo_celula),
                 Paragraph(competencia_texto, estilo_celula),
                 Paragraph(data_texto, estilo_celula),
-                Paragraph(escape(registro.codigo_solicitacao), estilo_celula),
+                Paragraph(escape(registro.codigo_solicitacao or '-'), estilo_celula),
                 Paragraph(escape(nome_texto), estilo_celula),
                 Paragraph(ano_texto, estilo_celula),
                 Paragraph(escape(cns_texto), estilo_celula),
                 Paragraph(escape(registro.get_tipo_display()), estilo_celula),
                 Paragraph(
-                    escape(registro.get_prioridade_display()),
+                    escape(registro.get_prioridade_display() or '-'),
                     estilo_celula,
                 ),
                 Paragraph(

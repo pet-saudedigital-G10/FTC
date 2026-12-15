@@ -117,11 +117,15 @@ class PublicacaoFila(models.Model):
         default=1,
         validators=[MinValueValidator(1)],
     )
-    arquivo_original = models.FileField(upload_to='filas/%Y/%m/')
+    class Origem(models.TextChoices):
+        PDF = 'PDF', 'PDF'
+        SISREG = 'SISREG', 'SISREG'
+
+    origem = models.CharField(max_length=10, choices=Origem.choices, default=Origem.PDF)
+    arquivo_original = models.FileField(upload_to='filas/%Y/%m/', blank=True)
     hash_arquivo = models.CharField(
         max_length=64,
-        unique=True,
-        help_text='SHA-256 do arquivo importado.',
+        help_text='SHA-256 do arquivo importado ou dos dados do SISREG.',
     )
     status = models.CharField(
         max_length=10,
@@ -154,6 +158,10 @@ class PublicacaoFila(models.Model):
         verbose_name_plural = 'Publicacoes das filas'
         ordering = ['-competencia', 'especialidade', '-versao']
         constraints = [
+            models.UniqueConstraint(
+                fields=['especialidade', 'hash_arquivo'],
+                name='arquivo_unico_por_especialidade',
+            ),
             models.UniqueConstraint(
                 fields=['especialidade', 'competencia', 'versao'],
                 name='publicacao_especialidade_competencia_versao_unicas',
@@ -230,8 +238,11 @@ class RegistroFila(models.Model):
         blank=True,
         related_name='registros_fila',
     )
-    data_solicitacao = models.DateField()
-    nome_mascarado = models.CharField(max_length=255)
+    data_solicitacao = models.DateField(null=True, blank=True)
+    procedimento = models.CharField(max_length=500, blank=True)
+    unidade_solicitante = models.CharField(max_length=255, blank=True)
+    classificacao_original = models.CharField(max_length=100, blank=True)
+    nome_mascarado = models.CharField(max_length=255, blank=True)
     ano_nascimento = models.PositiveSmallIntegerField(null=True, blank=True)
     cpf_mascarado = models.CharField(max_length=20, blank=True)
     cns_mascarado = models.CharField(max_length=20, blank=True)
@@ -240,10 +251,11 @@ class RegistroFila(models.Model):
         choices=Paciente.Sexo.choices,
         default=Paciente.Sexo.NAO_INFORMADO,
     )
-    codigo_solicitacao = models.CharField(max_length=50)
+    codigo_solicitacao = models.CharField(max_length=50, null=True, blank=True)
     posicao = models.PositiveIntegerField(validators=[MinValueValidator(1)])
     prioridade = models.PositiveSmallIntegerField(
         choices=Prioridade.choices,
+        null=True, blank=True,
         default=Prioridade.NIVEL_3,
         validators=[MinValueValidator(1), MaxValueValidator(4)],
     )

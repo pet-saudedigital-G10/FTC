@@ -1,39 +1,20 @@
 import hashlib
-import logging
 import re
 import unicodedata
-from dataclasses import dataclass
 from datetime import datetime
 
 import pdfplumber
 from django.conf import settings
-from django.db import transaction
-from django.db.models import Max
 from django.utils import timezone
 
 from ftc.core.masking import mask_name, mask_queue_cns, mask_queue_cpf
-from ftc.models import (
-    AuditoriaOperacao,
-    Especialidade,
-    Paciente,
-    PublicacaoFila,
-    RegistroFila,
-)
-from ftc.modules.fila.selectors import STATUS_PUBLICACOES_HISTORICO
+from ftc.models import RegistroFila
 
-
-logger = logging.getLogger(__name__)
+from .publicacao import ErroPublicacao, publicar_fila
 
 
 class ErroImportacaoPDF(ValueError):
     """Erro seguro para ser devolvido ao cliente da API."""
-
-
-@dataclass(frozen=True)
-class ResultadoAtualizacaoFila:
-    publicacao: PublicacaoFila
-    registros_importados: int
-    publicacoes_substituidas: tuple[int, ...]
 
 
 def _normalizar_texto(valor):
@@ -120,136 +101,202 @@ def _converter_data(valor):
         ) from exc
 
 
+def _chave(texto):
+    return re.sub('[^A-Z0-9]', '', _normalizar_texto(texto))
+
+
+CABECALHOS = {
+    'data': ('DATA DA SOLICITACAO', 'DATA DE SOLICITACAO', 'INCLUSAO',
+             'DATA DO ENCAMINHAMENTO', 'DATA/HORA DA SOLICITACAO', 'DATA SOLICITACAO'),
+    'nome': ('NOME DO USUARIO', 'NOME', 'PACIENTE', 'NOME DO PACIENTE'),
+    'ano': ('ANO DE NASCIMENTO',),
+    'sexo': ('SEXO',),
+    'codigo': ('COD. SOLICITACAO', 'PROTOCOLO', 'NUMERO DO PROTOCOLO', 'CODIGO DA SOLICITACAO'),
+    'posicao': ('POSICAO',),
+    'prioridade': ('PRIORIDADE',),
+    'cpf': ('CPF',),
+    'cns': ('CNS',),
+    'procedimento': ('PROCEDIMENTO', 'EXAME'),
+    'unidade': ('UNIDADE SOLICITANTE', 'UBS', 'CENTRAL SOLICITANTE'),
+    'classificacao': ('CLASSIFICA',),
+}
+PREFIXOS = {campo: tuple(map(_chave, nomes)) for campo, nomes in CABECALHOS.items()}
+
+
 def _colunas_cabecalho(celulas):
-    campos = {
-        'data': 'DATA DA SOLICITACAO',
-        'nome': 'NOME DO USUARIO',
-        'ano': 'ANO DE NASCIMENTO',
-        'sexo': 'SEXO DO USUARIO',
-        'codigo': 'COD. SOLICITACAO',
-        'posicao': 'POSICAO NA FILA',
-        'prioridade': 'PRIORIDADE',
-        'cpf': 'CPF',
-        'cns': 'CNS',
-    }
     colunas = {}
     for indice, celula in enumerate(celulas):
-        titulo = _normalizar_texto(celula)
-        for chave, rotulo in campos.items():
-            if titulo == rotulo or titulo.startswith(rotulo + ' '):
-                if chave in colunas:
+        titulo = _chave(celula)
+        for campo, prefixos in PREFIXOS.items():
+            if titulo.startswith(prefixos):
+                if campo in colunas:
                     raise ErroImportacaoPDF('O PDF possui colunas duplicadas.')
-                colunas[chave] = indice
-    if not {'data', 'nome', 'ano', 'sexo', 'codigo', 'posicao'} <= colunas.keys():
-        return None
-    if 'cpf' not in colunas and 'cns' not in colunas:
-        raise ErroImportacaoPDF('O PDF deve conter a coluna CPF ou CNS.')
-    return colunas
+                colunas[campo] = indice
+                break
+    if not celulas[0] and 'data' in colunas and 'classificacao' in colunas:
+        colunas['posicao'] = 0
+    if 'posicao' in colunas and len(colunas) >= 3:
+        return colunas
+    return None
 
 
-def _titulo_compativel(titulos, especialidade):
-    nome = _normalizar_texto(especialidade.nome)
-    tipo = _normalizar_texto(especialidade.tipo)
-    return any(nome in titulo and tipo in titulo for titulo in titulos)
+def _mesma_especialidade(titulo, especialidade):
+    texto = _chave(titulo).replace('FILADEESPERA', '')
+    nome = _chave(especialidade.nome)
+    tipo = _chave(especialidade.tipo)
+    return texto in {nome, tipo + nome, tipo + 'EM' + nome, tipo + 'DE' + nome}
 
 
-def _converter_linha(celulas, colunas, numero_pagina, numero_linha):
-    local = f'pagina {numero_pagina}, linha {numero_linha}'
-    if len(celulas) <= max(colunas.values()):
-        raise ErroImportacaoPDF(f'Tabela incompleta na {local}.')
-    campos = {chave: celulas[indice] for chave, indice in colunas.items()}
-
-    try:
-        ano_nascimento = int(_somente_digitos(campos['ano']))
-        codigo = _somente_digitos(campos['codigo'])
-        posicao = int(_somente_digitos(campos['posicao']))
-    except ValueError as exc:
-        raise ErroImportacaoPDF(f'Registro invalido na {local}.') from exc
-
-    ano_atual = timezone.localdate().year
-    if not 1900 <= ano_nascimento <= ano_atual:
-        raise ErroImportacaoPDF(f'Ano de nascimento invalido na {local}.')
-    if not codigo:
-        raise ErroImportacaoPDF(f'Codigo de solicitacao ausente na {local}.')
-    if posicao < 1:
+def _converter_linha(campos, local):
+    posicao = _somente_digitos(campos['posicao'])
+    if not posicao or int(posicao) < 1:
         raise ErroImportacaoPDF(f'Posicao invalida na {local}.')
+    ano = campos.get('ano')
+    if ano and (not ano.isdecimal() or not 1900 <= int(ano) <= timezone.localdate().year):
+        raise ErroImportacaoPDF(f'Ano de nascimento invalido na {local}.')
+
+    nome = campos.get('nome', '')
+    cns = campos.get('cns', '')
+    # O relatório de reabilitação identifica a coluna de cartão como NOME.
+    if nome and not any(letra.isalpha() for letra in nome):
+        if len(_somente_digitos(nome)) == 15 and not cns:
+            cns = nome
+        nome = ''
+    if 'classificacao' in campos and len(_somente_digitos(cns)) != 15:
+        cns = ''
+
+    data = None
+    if campos.get('data'):
+        try:
+            data = _converter_data(campos['data'].split()[0])
+        except ErroImportacaoPDF:
+            # Há datas incompletas no relatório de encaminhamentos.
+            if 'classificacao' not in campos:
+                raise ErroImportacaoPDF(f'Data de solicitação inválida na {local}.')
 
     try:
-        data_solicitacao = _converter_data(campos['data'])
-        nome_mascarado = _mascarar_nome(campos['nome'])
-        cpf = _extrair_cpf(campos.get('cpf', ''))
-        sexo = _converter_sexo(campos['sexo'])
-        prioridade = campos.get('prioridade')
-        if prioridade:
-            prioridade = _converter_prioridade(prioridade)
+        registro = {
+            'posicao': int(posicao),
+            'data_solicitacao': data,
+            'codigo_solicitacao': campos.get('codigo') or None,
+            'nome_mascarado': _mascarar_nome(nome) if nome else '',
+            'cpf': _extrair_cpf(campos.get('cpf', '')),
+            'cpf_mascarado': mask_queue_cpf(campos.get('cpf')),
+            'cns_mascarado': mask_queue_cns(cns),
+            'ano_nascimento': int(ano) if ano else None,
+            'sexo': _converter_sexo(campos['sexo']) if campos.get('sexo') else 'N',
+            'procedimento': campos.get('procedimento', ''),
+            'unidade_solicitante': campos.get('unidade', ''),
+            'classificacao_original': campos.get('classificacao', ''),
+        }
+        if campos.get('prioridade'):
+            registro['prioridade'] = _converter_prioridade(campos['prioridade'])
     except ErroImportacaoPDF as exc:
         raise ErroImportacaoPDF(f'{exc} Local: {local}.') from exc
-
-    registro = {
-        'data_solicitacao': data_solicitacao,
-        'nome_mascarado': nome_mascarado,
-        'ano_nascimento': ano_nascimento,
-        'cpf': cpf,
-        'cpf_mascarado': mask_queue_cpf(campos.get('cpf')),
-        'cns_mascarado': mask_queue_cns(campos.get('cns')),
-        'sexo': sexo,
-        'codigo_solicitacao': codigo,
-        'posicao': posicao,
-    }
-    if prioridade:
-        registro['prioridade'] = prioridade
     return registro
+
+
+def _linhas_planilha(pagina):
+    """Na planilha da Central, cada registro ocupa duas linhas de texto sem grade vertical."""
+    palavras = pagina.extract_words(x_tolerance=1)
+    # Limites horizontais do modelo da Central, na escala de uma página de 1224 pt.
+    escala = pagina.width / 1224
+    ancoras = [
+        p for p in palavras if 50 <= p['x0'] / escala < 130 and p['text'].isdigit()
+    ]
+    for ancora in ancoras:
+        linha = [
+            p for p in palavras
+            if -11 * escala <= p['top'] - ancora['top'] < 11 * escala
+        ]
+
+        def coluna(inicio, fim):
+            return ' '.join(p['text'] for p in linha if inicio <= p['x0'] / escala < fim)
+
+        yield {
+            'codigo': ancora['text'],
+            'posicao': coluna(185, 240),
+            'cns': coluna(240, 330),
+            'sexo': coluna(405, 440),
+            'procedimento': coluna(440, 555),
+            'unidade': coluna(640, 765),
+            'data': coluna(765, 870),
+        }
+
+
+def _ler_tabelas(documento, especialidade):
+    colunas = None
+    titulo = ''
+    ignorar = False
+    planilha = False
+    for numero, pagina in enumerate(documento.pages, start=1):
+        tabelas = [] if planilha else pagina.extract_tables({'text_x_tolerance': 1})
+        if numero == 1 and tabelas and tabelas[0]:
+            topo = _chave(' '.join(c or '' for c in tabelas[0][0]))
+            planilha = (
+                len(tabelas[0][0]) <= 2 and 'CNSPACIENTE' in topo
+                and 'CENTRALSOLICITANTE' in topo and 'PROCEDIMENTO' in topo
+            )
+        if planilha:
+            linhas = list(_linhas_planilha(pagina))
+            if not linhas:
+                raise ErroImportacaoPDF(f'Nenhum protocolo reconhecido na página {numero}.')
+            for indice, campos in enumerate(linhas, 1):
+                if not _mesma_especialidade(campos['procedimento'], especialidade):
+                    raise ErroImportacaoPDF('Procedimento incompatível com a especialidade selecionada.')
+                yield campos, f'pagina {numero}, linha {indice}'
+            continue
+
+        for tabela in tabelas:
+            for indice, linha in enumerate(tabela, 1):
+                local = f'pagina {numero}, linha {indice}'
+                celulas = [' '.join((c or '').split()) for c in linha]
+                preenchidas = [c for c in celulas if c]
+                if not preenchidas:
+                    continue
+                if len(preenchidas) == 1 and not _somente_digitos(preenchidas[0]):
+                    titulo = preenchidas[0]
+                    colunas = None
+                    if _chave(titulo).startswith('FILADEESPERA'):
+                        titulo = titulo.split('-')[0].strip()
+                        ignorar = not _mesma_especialidade(titulo, especialidade)
+                    elif not _mesma_especialidade(titulo, especialidade):
+                        raise ErroImportacaoPDF(
+                            'A especialidade selecionada nao corresponde ao titulo do PDF.'
+                        )
+                    continue
+                if ignorar:
+                    continue
+                if (not colunas or len(celulas) <= colunas['posicao']
+                        or not _somente_digitos(celulas[colunas['posicao']])):
+                    colunas = _colunas_cabecalho(celulas)
+                    if not colunas:
+                        raise ErroImportacaoPDF(f'Cabeçalho ou linha inválida na {local}.')
+                    continue
+                if len(celulas) <= max(colunas.values()):
+                    raise ErroImportacaoPDF(f'Tabela incompleta na {local}.')
+                campos = {campo: celulas[i] for campo, i in colunas.items()}
+                if not titulo and not _mesma_especialidade(campos.get('procedimento'), especialidade):
+                    raise ErroImportacaoPDF('O PDF não identifica a especialidade selecionada.')
+                yield campos, local
 
 
 def extrair_registros_pdf(arquivo, especialidade):
     """Extrai e valida por inteiro o relatorio tabular antes da publicacao."""
     registros = []
-    titulos = []
-    colunas = None
-    max_paginas = settings.FILA_PDF_MAX_PAGES
-    max_registros = settings.FILA_PDF_MAX_RECORDS
-
     try:
         arquivo.seek(0)
         with pdfplumber.open(arquivo) as documento:
-            if len(documento.pages) > max_paginas:
+            if len(documento.pages) > settings.FILA_PDF_MAX_PAGES:
                 raise ErroImportacaoPDF(
-                    f'O PDF excede o limite de {max_paginas} paginas.'
+                    f'O PDF excede o limite de {settings.FILA_PDF_MAX_PAGES} paginas.'
                 )
-
-            for numero_pagina, pagina in enumerate(documento.pages, start=1):
-                tabelas = pagina.extract_tables()
-                for tabela in tabelas:
-                    for numero_linha, linha in enumerate(tabela, start=1):
-                        celulas = [str(celula or '').strip() for celula in linha]
-                        if not any(celulas):
-                            continue
-                        if not colunas or len(celulas) <= colunas['data'] or not re.fullmatch(
-                            r'\d{2}/\d{2}/\d{4}', celulas[colunas['data']]
-                        ):
-                            cabecalho = _colunas_cabecalho(celulas)
-                            if cabecalho:
-                                colunas = cabecalho
-                                continue
-                            titulo = _normalizar_texto(' '.join(celulas))
-                            campos_preenchidos = sum(bool(celula) for celula in celulas)
-                            if campos_preenchidos == 1 and any(
-                                tipo in titulo for tipo in ('CONSULTA', 'EXAME')
-                            ):
-                                titulos.append(titulo)
-                                continue
-                            raise ErroImportacaoPDF(
-                                'Foi encontrada uma linha inesperada na tabela da '
-                                f'pagina {numero_pagina}, linha {numero_linha}.'
-                            )
-
-                        registros.append(
-                            _converter_linha(celulas, colunas, numero_pagina, numero_linha)
-                        )
-                        if len(registros) > max_registros:
-                            raise ErroImportacaoPDF(
-                                f'O PDF excede o limite de {max_registros} registros.'
-                            )
+            for campos, local in _ler_tabelas(documento, especialidade):
+                registros.append(_converter_linha(campos, local))
+                if len(registros) > settings.FILA_PDF_MAX_RECORDS:
+                    raise ErroImportacaoPDF(
+                        f'O PDF excede o limite de {settings.FILA_PDF_MAX_RECORDS} registros.'
+                    )
     except ErroImportacaoPDF:
         raise
     except Exception as exc:
@@ -260,23 +307,15 @@ def extrair_registros_pdf(arquivo, especialidade):
     finally:
         arquivo.seek(0)
 
-    if not colunas:
-        raise ErroImportacaoPDF(
-            'O PDF nao contem o cabecalho esperado da lista de regulacao.'
-        )
     if not registros:
-        raise ErroImportacaoPDF('O PDF nao contem registros de fila validos.')
-    if not _titulo_compativel(titulos, especialidade):
-        raise ErroImportacaoPDF(
-            'A especialidade selecionada nao corresponde ao titulo do PDF.'
-        )
+        raise ErroImportacaoPDF('O PDF não contém registros da especialidade selecionada.')
 
     codigos = set()
     posicoes = set()
     for registro in registros:
         codigo = registro['codigo_solicitacao']
         posicao = registro['posicao']
-        if codigo in codigos:
+        if codigo and codigo in codigos:
             raise ErroImportacaoPDF(
                 f'O codigo de solicitacao {codigo} aparece mais de uma vez no PDF.'
             )
@@ -299,40 +338,6 @@ def calcular_hash_arquivo(arquivo):
     return digest.hexdigest()
 
 
-def _associar_pacientes_registros(registros, especialidade):
-    # Somente o CPF completo identifica o paciente. O histórico pode vetar
-    # um vínculo conflitante, mas não identifica alguém por dados parciais.
-    cpfs = {item['cpf'] for item in registros if item.get('cpf')}
-    pacientes = Paciente.objects.only('id', 'cpf', 'cns').in_bulk(cpfs, field_name='cpf')
-    candidatos = {}
-    resolvidos = []
-    for registro in registros:
-        item = dict(registro)
-        paciente = pacientes.get(item.pop('cpf', None))
-        item['paciente'] = paciente
-        if paciente:
-            # Não exiba o cartão de outra pessoa se o PDF tiver dados divergentes.
-            if item.get('cns_mascarado') != mask_queue_cns(paciente.cns):
-                item['cns_mascarado'] = ''
-            candidatos[item['codigo_solicitacao']] = item
-        resolvidos.append(item)
-
-    anteriores = RegistroFila.objects.filter(
-        publicacao__especialidade=especialidade,
-        publicacao__status__in=STATUS_PUBLICACOES_HISTORICO,
-        codigo_solicitacao__in=candidatos.keys(),
-    ).order_by().values_list('codigo_solicitacao', 'data_solicitacao', 'paciente_id')
-    for codigo, data, paciente_id in anteriores.iterator():
-        item = candidatos[codigo]
-        paciente = item['paciente']
-        if paciente and (
-            data != item['data_solicitacao']
-            or paciente_id not in (None, paciente.pk)
-        ):
-            item['paciente'] = None
-    return resolvidos
-
-
 def atualizar_fila_por_pdf(
     *,
     arquivo,
@@ -340,139 +345,21 @@ def atualizar_fila_por_pdf(
     competencia,
     importado_por,
     observacao='',
-    prioridade=RegistroFila.Prioridade.NIVEL_3,
+    prioridade=None,
     tipo=RegistroFila.Tipo.PENDENTES,
     situacao=RegistroFila.Situacao.AGUARDANDO_REGULACAO,
 ):
     registros = extrair_registros_pdf(arquivo, especialidade)
 
-    auditorias = AuditoriaOperacao.objects.filter(
-        alvo_tipo='RegistroFila'
-    ).order_by('criado_em', 'pk').values_list('codigo_solicitacao', 'acao')
-
-    status_supressao = {}
-    for codigo, acao in auditorias:
-        if codigo:
-            status_supressao[codigo] = acao
-
-    codigos_suprimidos = {
-        codigo for codigo, acao in status_supressao.items()
-        if acao == AuditoriaOperacao.Acao.INATIVACAO
-    }
-
-    registros_filtrados = [
-        reg for reg in registros
-        if reg['codigo_solicitacao'] not in codigos_suprimidos
-    ]
-
-    if len(registros) != len(registros_filtrados):
-        logger.info(
-            'Importacao [Especialidade: %s]: %s registros foram suprimidos da lista do PDF.',
-            especialidade.nome,
-            len(registros) - len(registros_filtrados)
-        )
-
-    hash_arquivo = calcular_hash_arquivo(arquivo)
-    nome_armazenado = None
-    publicacao = None
+    for registro in registros:
+        registro.setdefault('prioridade', prioridade)
+        registro.update(tipo=tipo, situacao=situacao)
 
     try:
-        with transaction.atomic():
-            try:
-                especialidade = Especialidade.objects.select_for_update().get(
-                    pk=especialidade.pk,
-                    ativo=True,
-                )
-            except Especialidade.DoesNotExist as exc:
-                raise ErroImportacaoPDF(
-                    'A especialidade selecionada nao esta mais ativa.'
-                ) from exc
-
-            if PublicacaoFila.objects.filter(hash_arquivo=hash_arquivo).exists():
-                raise ErroImportacaoPDF('Este mesmo arquivo ja foi importado.')
-
-            maior_versao = (
-                PublicacaoFila.objects
-                .filter(especialidade=especialidade, competencia=competencia)
-                .aggregate(maior=Max('versao'))['maior']
-                or 0
-            )
-            anteriores = list(
-                PublicacaoFila.objects
-                .select_for_update()
-                .filter(
-                    especialidade=especialidade,
-                    status=PublicacaoFila.Status.PUBLICADA,
-                )
-                .values_list('id', flat=True)
-            )
-            registros_vinculados = _associar_pacientes_registros(
-                registros_filtrados,
-                especialidade,
-            )
-
-            publicacao = PublicacaoFila(
-                especialidade=especialidade,
-                competencia=competencia,
-                versao=maior_versao + 1,
-                arquivo_original=arquivo,
-                hash_arquivo=hash_arquivo,
-                status=PublicacaoFila.Status.RASCUNHO,
-                importado_por=importado_por,
-                observacao=observacao,
-            )
-            publicacao.save(force_insert=True)
-            nome_armazenado = publicacao.arquivo_original.name
-
-            for registro in registros_vinculados:
-                registro.setdefault('prioridade', prioridade)
-
-            RegistroFila.objects.bulk_create([
-                RegistroFila(
-                    publicacao=publicacao,
-                    tipo=tipo,
-                    situacao=situacao,
-                    **registro,
-                )
-                for registro in registros_vinculados
-            ])
-
-            PublicacaoFila.objects.filter(id__in=anteriores).update(
-                status=PublicacaoFila.Status.ARQUIVADA,
-            )
-            publicacao.status = PublicacaoFila.Status.PUBLICADA
-            publicacao.publicada_em = timezone.now()
-            publicacao.save(update_fields=['status', 'publicada_em'])
-
-    except Exception:
-        if (
-            not nome_armazenado
-            and publicacao is not None
-            and publicacao.arquivo_original._committed
-        ):
-            nome_armazenado = publicacao.arquivo_original.name
-        if nome_armazenado:
-            try:
-                publicacao.arquivo_original.storage.delete(nome_armazenado)
-            except Exception:
-                logger.exception(
-                    'Falha ao remover arquivo de uma importacao revertida: %s',
-                    nome_armazenado,
-                )
-        raise
-
-    logger.info(
-        'Fila atualizada: publicacao=%s especialidade=%s registros=%s '
-        'substituidas=%s usuario=%s',
-        publicacao.pk,
-        especialidade.pk,
-        len(registros_filtrados),
-        anteriores,
-        importado_por.pk,
-    )
-
-    return ResultadoAtualizacaoFila(
-        publicacao=publicacao,
-        registros_importados=len(registros_filtrados),
-        publicacoes_substituidas=tuple(anteriores),
-    )
+        return publicar_fila(
+            registros=registros, especialidade=especialidade, competencia=competencia,
+            importado_por=importado_por, observacao=observacao,
+            arquivo=arquivo, hash_arquivo=calcular_hash_arquivo(arquivo),
+        )
+    except ErroPublicacao as exc:
+        raise ErroImportacaoPDF(str(exc)) from exc

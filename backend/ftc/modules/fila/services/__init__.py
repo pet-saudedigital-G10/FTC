@@ -1,6 +1,6 @@
+from .publicacao import ResultadoAtualizacaoFila
 from .importacao_pdf import (
     ErroImportacaoPDF,
-    ResultadoAtualizacaoFila,
     atualizar_fila_por_pdf,
     extrair_registros_pdf,
 )

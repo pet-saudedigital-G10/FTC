@@ -36,7 +36,8 @@ function formatCpf(value: string) {
   return value.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3-$4");
 }
 
-function formatDate(value: string) {
+function formatDate(value: string | null) {
+  if (!value) return "";
   try {
     return new Intl.DateTimeFormat("pt-BR").format(new Date(`${value}T00:00:00`));
   } catch {
@@ -298,7 +299,7 @@ export default function AcessoCidadaoPage() {
             },
           ],
           emitido_em: comprovante.emitido_em,
-          protocolo: comprovante.codigo_solicitacao,
+          protocolo: comprovante.codigo_solicitacao ?? "",
           sistema: comprovante.sistema,
           orientacao: comprovante.orientacao,
         }),

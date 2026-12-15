@@ -250,14 +250,18 @@ curl -X POST http://127.0.0.1:8000/api/admin/filas/atualizar/ \
   -F "observacao=Atualizacao mensal"
 ```
 
-O importador lê data da solicitação, nome do usuário, ano de nascimento, CPF,
-sexo, código da solicitação e posição. A coluna CNS é opcional. O título deve
-corresponder ao tipo e ao nome da especialidade selecionada.
+O importador reconhece os modelos de regulação, planilha da Central e filas de
+reabilitação em `backend/docs`. Se houver várias filas no mesmo PDF, importe o
+arquivo uma vez por especialidade. O sistema seleciona a seção correspondente
+e rejeita uma segunda importação do mesmo arquivo para a mesma especialidade.
 
-A coluna opcional `Prioridade` define o nível de cada registro. O importador aceita
-os números de 1 a 4, os códigos P1 a P4 e os rótulos do filtro. Quando a coluna
-ou a célula está vazia, mantém o padrão P3. Um valor inválido impede a publicação
-e o sistema informa a página e a linha para correção.
+A posição identifica a ordem na fila. Quando não há procedimento na linha, a
+consulta usa o tipo e o nome da especialidade. Campos ausentes ficam em branco.
+Na reabilitação, a data do encaminhamento é a data da solicitação e a UBS de
+referência é a unidade solicitante. Datas ilegíveis ficam em branco.
+A classificação de risco é armazenada separadamente, sem conversão automática
+para prioridade. A coluna `Prioridade` aceita 1 a 4, P1 a P4 ou os rótulos do
+filtro. Valores inválidos impedem a publicação.
 
 Somente o CPF completo, com ou sem pontuação, permite vincular uma linha a um
 paciente cadastrado. Se o CPF estiver ausente, mascarado ou sem correspondência,
@@ -290,6 +294,44 @@ Envie o nome e o tipo (`CONSULTA` ou `EXAME`), por exemplo:
 
 O slug é gerado automaticamente e a especialidade fica disponível no seletor de
 importação de PDF e na lista pública.
+
+## SISREG como segunda fonte de dados
+
+A integração ambulatorial é opcional. O fluxo por PDF continua disponível.
+Acesse `/dashboard/sisreg` com uma conta administrativa. A integração começa
+desligada e a publicação pelo SISREG vem bloqueada separadamente.
+
+1. O superusuário configura o ambiente, CNES, segredo, índice ambulatorial e
+   centrais reguladoras autorizadas. Use o botão de teste antes de salvar.
+   O teste consulta a contagem do índice, sem publicar nem salvar a configuração.
+2. Com a integração ativa, a equipe administrativa consulta grupos e solicitações
+   mascaradas. As consultas ocorrem ao abrir ou atualizar o painel e ao mudar de
+   grupo ou página. Não há sincronização agendada.
+3. Para publicar, primeiro valide com a Central a correspondência entre grupos
+   e especialidades e a ordenação local por risco, data e protocolo. A posição
+   é calculada pela FTC. O risco de origem fica separado das prioridades P1 a P4.
+   Depois configure `SISREG_PERMITIR_PUBLICACAO=true` no backend e reinicie-o.
+4. Selecione um grupo e a especialidade de destino. Confirme a publicação.
+   A operação lê novamente o grupo inteiro e arquiva a versão vigente apenas
+   após validar os dados. A publicação é uma versão da fila da especialidade,
+   sem concatenar linhas de arquivos e consultas distintas. Um novo PDF pode
+   atualizar a mesma fila.
+
+O cadastro do paciente é localizado exclusivamente por CPF completo. A consulta
+de prévia não pede CPF. A importação mantém nome e documentos mascarados.
+O painel registra a origem PDF ou SISREG. A tela pública mantém as oito colunas.
+A unidade depende da disponibilidade do campo no índice autorizado.
+
+As rotas administrativas ficam em `/api/admin/sisreg/`. Use GET para `status/`,
+`grupos/` e `fila/?grupo=0701001&pagina=1`, POST para `importar/`, GET ou PUT
+para `configuracao/` e POST para `configuracao/testar/`. Somente superusuários
+configuram ou testam credenciais. A chave de criptografia deriva de `SECRET_KEY`.
+Se trocar a chave, informe novamente o segredo. Use HTTPS e mantenha separados
+os ambientes de homologação e produção.
+
+O cliente segue o contrato proposto no PR #57. Confirme URLs e campos do índice
+em homologação antes de liberar a publicação. Consulte as [orientações do SUS
+sobre acesso ao SISREG](https://webatendimento.saude.gov.br/faq/sisreg).
 
 ## Acesso do cidadão
 
@@ -336,10 +378,13 @@ mascarados e a orientação retornados pelo backend.
 
 A página `/fila-publica` oferece dois modos de consulta sem autenticação:
 
-- consulta individual por CPF em `POST /api/filas/posicao/`, com resposta mínima
-  e dados pessoais mascarados;
-- lista geral em `GET /api/filas/registros/`, com filtros por especialidade,
-  categoria, tipo, situação e prioridade.
+- consulta individual por CPF em `POST /api/filas/posicao/?visao=publica`
+- lista geral em `GET /api/filas/registros/?visao=publica`, com filtros por
+  especialidade e prioridade
+
+As duas tabelas exibem posição, data de solicitação, protocolo, nome e CNS
+mascarados, procedimento ou exame, unidade solicitante e prioridade.
+A API mantém o formato anterior quando o cliente omite `visao=publica`.
 
 As opções dos filtros e as especialidades ativas são fornecidas por:
 

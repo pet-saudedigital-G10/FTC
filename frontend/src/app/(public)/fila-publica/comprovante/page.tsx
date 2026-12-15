@@ -6,7 +6,8 @@ import { useEffect, useState } from "react";
 // Helpers
 // ---------------------------------------------------------------------------
 
-function formatDate(value: string) {
+function formatDate(value: string | null) {
+  if (!value) return "";
   try {
     return new Intl.DateTimeFormat("pt-BR").format(
       new Date(`${value}T00:00:00`),
@@ -37,7 +38,7 @@ function formatDatetime(iso: string) {
 
 type FilaItem = {
   posicao: number;
-  prioridade: number;
+  prioridade: number | null;
   prioridade_display: string;
   situacao: string;
   situacao_display: string;
@@ -45,7 +46,7 @@ type FilaItem = {
   tipo_especialidade: string;
   competencia: string;
   nome_mascarado: string;
-  data_solicitacao: string;
+  data_solicitacao: string | null;
 };
 
 type ComprovantePayload = {

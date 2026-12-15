@@ -8,7 +8,7 @@ import { apiRoutes } from "@/lib/api-routes";
 import type {
   Especialidade,
   FilaOpcoes,
-  RegistroFila,
+  LinhaFilaPublica,
 } from "@/lib/api-types";
 
 // ---------------------------------------------------------------------------
@@ -19,19 +19,56 @@ type AbaAtiva = "individual" | "lista-geral";
 
 type PosicaoResult = {
   encontrado: boolean;
-  filas: {
-    posicao: number;
-    prioridade: number;
-    prioridade_display: string;
-    situacao: string;
-    situacao_display: string;
-    especialidade: string;
-    tipo_especialidade: string;
-    competencia: string;
-    nome_mascarado: string;
-    data_solicitacao: string;
-  }[];
+  filas: LinhaFilaPublica[];
 };
+
+const colunas = [
+  "Posição na fila", "Data de solicitação", "Protocolo", "Nome", "CNS",
+  "Procedimento / Exame", "Unidade solicitante (UBS)", "Prioridade",
+];
+
+const coresPrioridade: Record<number, string> = {
+  1: "bg-red-50 text-red-800",
+  2: "bg-amber-50 text-amber-900",
+  3: "bg-emerald-50 text-emerald-800",
+  4: "bg-sky-50 text-sky-800",
+};
+
+function TabelaFila({ registros }: { registros: LinhaFilaPublica[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table aria-label="Fila de espera" className="w-full min-w-[960px] border-collapse text-left text-sm text-slate-700">
+        <thead className="bg-slate-50 text-xs text-slate-600">
+          <tr>
+            {colunas.map((coluna) => (
+              <th key={coluna} scope="col" className="px-3 py-3 font-semibold">{coluna}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {registros.map((reg, i) => (
+            <tr key={i} className="border-b border-slate-100 hover:bg-slate-50 [&>td]:px-3 [&>td]:py-3">
+              <td className="font-semibold text-purple-700">{reg.posicao}º</td>
+              <td className="tabular-nums">{formatDateBR(reg.data_solicitacao)}</td>
+              <td className="font-mono text-xs font-semibold text-[#004080]">{reg.codigo_solicitacao}</td>
+              <td className="max-w-40 break-words font-medium">{reg.nome_mascarado}</td>
+              <td className="whitespace-nowrap font-mono text-xs">{reg.cns_mascarado}</td>
+              <td className="min-w-40">{reg.procedimento}</td>
+              <td className="min-w-40">{reg.unidade_solicitante}</td>
+              <td>
+                {reg.prioridade != null && (
+                  <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${coresPrioridade[reg.prioridade]}`}>
+                    P{reg.prioridade}
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -175,7 +212,7 @@ function AbaIndividual() {
 
     try {
       const data = await apiFetch<PosicaoResult>(
-        `${apiRoutes.filaPosicao}`,
+        `${apiRoutes.filaPosicao}?visao=publica`,
         {
           method: "POST",
           cache: "no-store",
@@ -262,53 +299,7 @@ function AbaIndividual() {
 
         {hasSearched && resultado && (
           resultado.encontrado && resultado.filas.length > 0 ? (
-            <div className="overflow-x-auto">
-                <table className="w-full text-sm border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                      <th className="py-3 pr-4 font-medium">Paciente</th>
-                      <th className="py-3 pr-4 font-medium">Especialidade</th>
-                      <th className="py-3 pr-4 font-medium">Tipo</th>
-                      <th className="py-3 pr-4 font-medium">Situação</th>
-                      <th className="py-3 pr-4 font-medium">Posição</th>
-                      <th className="py-3 pr-4 font-medium">Competência</th>
-                      <th className="py-3 font-medium">Solicitação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultado.filas.map((fila, i) => (
-                      <tr
-                        key={i}
-                        className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
-                      >
-                        <td className="py-3 pr-4 font-medium text-slate-800">
-                          {fila.nome_mascarado}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-700">
-                          {fila.especialidade}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-600">
-                          {fila.tipo_especialidade}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                            {fila.situacao_display}
-                          </span>
-                        </td>
-                        <td className="py-3 pr-4 font-semibold text-purple-700">
-                          #{fila.posicao}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-600">
-                          {fila.competencia}
-                        </td>
-                        <td className="py-3 text-slate-600">
-                          {formatDateBR(fila.data_solicitacao)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-            </div>
+            <TabelaFila registros={resultado.filas} />
           ) : (
             <EmptyState message="Nenhum registro encontrado para as informações informadas." />
           )
@@ -335,13 +326,11 @@ function AbaListaGeral({
 }) {
   const [filters, setFilters] = useState({
     especialidade: "",
-    tipo: "",
-    situacao: "",
     prioridade: "",
   });
-  const { especialidade, tipo, situacao, prioridade } = filters;
+  const { especialidade, prioridade } = filters;
   const [result, setResult] = useState<{
-    registros: RegistroFila[];
+    registros: LinhaFilaPublica[];
     error: string;
   } | null>(null);
   const registros = result?.registros ?? [];
@@ -358,7 +347,7 @@ function AbaListaGeral({
     if (!filters.especialidade) return;
 
     const controller = new AbortController();
-    apiFetch<RegistroFila[]>(apiRoutes.filaRegistros + filaQuery(filters), {
+    apiFetch<LinhaFilaPublica[]>(apiRoutes.filaRegistros + filaQuery({ ...filters, visao: "publica" }), {
       cache: "no-store",
       signal: controller.signal,
     })
@@ -376,8 +365,6 @@ function AbaListaGeral({
     return () => controller.abort();
   }, [filters]);
 
-  const tiposOpcoes = opcoes?.tipos ?? [];
-  const situacoesOpcoes = opcoes?.situacoes ?? [];
   const prioridadesOpcoes = opcoes?.prioridades ?? [];
 
   return (
@@ -385,7 +372,7 @@ function AbaListaGeral({
       {/* Filters */}
       <div className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100">
         <FilterSelect
-          label="Especialidade"
+          label="Procedimento / Exame"
           value={especialidade}
           onChange={(value) => updateFilter("especialidade", value)}
           options={especialidades.map((item) => ({
@@ -397,20 +384,6 @@ function AbaListaGeral({
           className="w-full"
         />
 
-        <FilterSelect
-          label="Tipo"
-          value={tipo}
-          onChange={(value) => updateFilter("tipo", value)}
-          options={tiposOpcoes}
-          placeholder="Todos"
-        />
-        <FilterSelect
-          label="Situação"
-          value={situacao}
-          onChange={(value) => updateFilter("situacao", value)}
-          options={situacoesOpcoes}
-          placeholder="Todas"
-        />
         <FilterSelect
           label="Prioridade"
           value={prioridade}
@@ -432,7 +405,7 @@ function AbaListaGeral({
             type="button"
             title="Limpar filtros"
             onClick={() => {
-              setFilters({ especialidade: "", tipo: "", situacao: "", prioridade: "" });
+              setFilters({ especialidade: "", prioridade: "" });
               setResult(null);
             }}
             className="inline-flex items-center justify-center rounded border border-slate-300 p-2.5 text-slate-600 hover:bg-slate-50 transition-colors"
@@ -476,55 +449,7 @@ function AbaListaGeral({
             <div className="mb-3 text-xs text-slate-500">
               {registros.length} registro{registros.length !== 1 ? "s" : ""} encontrado{registros.length !== 1 ? "s" : ""}
             </div>
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                  <th className="py-3 pr-4 font-medium">Posição</th>
-                  <th className="py-3 pr-4 font-medium">Nome</th>
-                  <th className="py-3 pr-4 font-medium">Especialidade</th>
-                  <th className="py-3 pr-4 font-medium">Tipo</th>
-                  <th className="py-3 pr-4 font-medium">Situação</th>
-                  <th className="py-3 pr-4 font-medium">Prioridade</th>
-                  <th className="py-3 pr-4 font-medium">Código</th>
-                  <th className="py-3 font-medium">Solicitação</th>
-                </tr>
-              </thead>
-              <tbody>
-                {registros.map((reg) => (
-                  <tr
-                    key={reg.id}
-                    className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
-                  >
-                    <td className="py-3 pr-4 font-semibold text-purple-700">
-                      #{reg.posicao}
-                    </td>
-                    <td className="py-3 pr-4 font-medium text-slate-800">
-                      {reg.nome_mascarado}
-                    </td>
-                    <td className="py-3 pr-4 text-slate-700">
-                      {reg.especialidade_nome}
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600 text-xs">
-                      {reg.especialidade_tipo_display}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                        {reg.situacao_display}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600 text-xs">
-                      {reg.prioridade_display}
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-xs text-slate-600">
-                      {reg.codigo_solicitacao}
-                    </td>
-                    <td className="py-3 text-slate-600">
-                      {formatDateBR(reg.data_solicitacao)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <TabelaFila registros={registros} />
           </div>
         )}
       </div>

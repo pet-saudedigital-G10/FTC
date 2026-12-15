@@ -126,11 +126,12 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual([item['value'] for item in opcoes], [1, 2, 3, 4])
         self.assertEqual(opcoes[-1]['label'], '4 - Menor prioridade (P4)')
         atualizar_fila_por_pdf(
-            arquivo=self.pdf_prioridades(['1', 'P2', '', '4 - Menor prioridade (P4)', '4']),
+            arquivo=self.pdf_prioridades(['1', 'P2', '3', '4 - Menor prioridade (P4)', '4', '']),
             especialidade=self.especialidade,
             competencia=date(2026, 4, 1),
             importado_por=self.staff,
         )
+        self.assertIsNone(RegistroFila.objects.get(posicao=6).prioridade)
         for nivel, posicoes in [(1, [1]), (2, [2]), (3, [3]), (4, [4, 5])]:
             with self.subTest(nivel=nivel):
                 resposta = self.client.get(reverse('fila-registro-list'), {
@@ -140,6 +141,42 @@ class AtualizacaoFilaAPITests(APITestCase):
                 self.assertEqual(resposta.status_code, status.HTTP_200_OK)
                 self.assertEqual([r['posicao'] for r in resposta.data], posicoes)
                 self.assertTrue(all(r['prioridade'] == nivel for r in resposta.data))
+
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
+    def test_importacao_com_multiplas_filas_e_campos_ausentes(self, abrir_pdf):
+        paginas = []
+        for nome in ['Psicologia', 'Pediatria']:
+            pagina = MagicMock()
+            pagina.extract_tables.return_value = [[
+                [f'FILA DE ESPERA {nome} - CENTRO'],
+                ['', 'NOME', 'CID', 'DATA DO ENCAMINHAMENTO', 'UBS DE REFERÊNCIA', 'CLASSIFICAÇÃO'],
+                ['1', '700000000001234', 'F81', '1/3/2026', 'UBS Central', 'BAIXO RISCO'],
+                ['2', '700000000004321', 'F81', '', '', ''],
+            ]]
+            paginas.append(pagina)
+        abrir_pdf.return_value.__enter__.return_value.pages = paginas
+        for especialidade in [
+            self.especialidade,
+            Especialidade.objects.create(nome='Psicologia', tipo='CONSULTA', slug='psicologia'),
+        ]:
+            resultado = atualizar_fila_por_pdf(
+                arquivo=self.arquivo(), especialidade=especialidade,
+                competencia=date(2026, 4, 1), importado_por=self.staff,
+            )
+            self.assertEqual(resultado.registros_importados, 2)
+            resposta = self.client.get(reverse('fila-registro-list'), {
+                'especialidade': especialidade.pk, 'visao': 'publica',
+            })
+            self.assertEqual(resposta.status_code, 200)
+            primeiro, segundo = resposta.json()
+            self.assertEqual(primeiro, {
+                'posicao': 1, 'data_solicitacao': '2026-03-01', 'codigo_solicitacao': None,
+                'nome_mascarado': '', 'cns_mascarado': '***********1234',
+                'procedimento': f'Consulta em {especialidade.nome}',
+                'unidade_solicitante': 'UBS Central', 'prioridade': None,
+            })
+            self.assertIsNone(segundo['data_solicitacao'])
+            self.assertEqual(segundo['unidade_solicitante'], '')
 
     def test_prioridade_invalida_preserva_publicacao(self):
         with self.assertRaisesMessage(ErroImportacaoPDF, 'Prioridade inválida'):
@@ -187,7 +224,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(atual.competencia, date(2026, 4, 1))
         self.assertEqual(atual.importado_por, self.staff)
         self.assertEqual(atual.registros.count(), 2)
-        self.assertEqual(atual.registros.filter(prioridade=3).count(), 2)
+        self.assertEqual(atual.registros.filter(prioridade__isnull=True).count(), 2)
 
         publica = self.client.get(
             reverse('fila-registro-list'),

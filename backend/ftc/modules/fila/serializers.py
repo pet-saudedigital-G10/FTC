@@ -25,6 +25,28 @@ class NomeFilaSerializer(serializers.ModelSerializer):
         return mask_queue_name(obj.nome_mascarado)
 
 
+class LinhaFilaPublicaSerializer(NomeFilaSerializer):
+    cns_mascarado = serializers.SerializerMethodField()
+    procedimento = serializers.SerializerMethodField()
+
+    class Meta:
+        model = RegistroFila
+        fields = (
+            'posicao', 'data_solicitacao', 'codigo_solicitacao', 'nome_mascarado',
+            'cns_mascarado', 'procedimento', 'unidade_solicitante', 'prioridade',
+        )
+        read_only_fields = fields
+
+    def get_cns_mascarado(self, obj: RegistroFila) -> str:
+        return mask_queue_cns(obj.cns_mascarado)
+
+    def get_procedimento(self, obj: RegistroFila) -> str:
+        if obj.procedimento:
+            return obj.procedimento
+        especialidade = obj.publicacao.especialidade
+        return f'{especialidade.get_tipo_display()} em {especialidade.nome}'
+
+
 class RegistroFilaPublicSerializer(NomeFilaSerializer):
 
     especialidade = serializers.CharField(source='publicacao.especialidade.nome')
@@ -101,7 +123,8 @@ class EspecialidadeCreateSerializer(serializers.ModelSerializer):
         return Especialidade.objects.create(slug=slug, **validated_data)
 
 
-class RegistroFilaSerializer(NomeFilaSerializer):
+class RegistroFilaSerializer(LinhaFilaPublicaSerializer):
+    origem = serializers.CharField(source='publicacao.origem', read_only=True)
     especialidade_id = serializers.IntegerField(
         source='publicacao.especialidade_id',
         read_only=True,
@@ -123,13 +146,9 @@ class RegistroFilaSerializer(NomeFilaSerializer):
         read_only=True,
     )
     cpf_mascarado = serializers.SerializerMethodField()
-    cns_mascarado = serializers.SerializerMethodField()
 
     def get_cpf_mascarado(self, obj: RegistroFila) -> str:
         return mask_queue_cpf(obj.cpf_mascarado)
-
-    def get_cns_mascarado(self, obj: RegistroFila) -> str:
-        return mask_queue_cns(obj.cns_mascarado)
 
     publicacao_id = serializers.IntegerField(source='publicacao.id', read_only=True)
     competencia = serializers.DateField(source='publicacao.competencia', read_only=True)
@@ -153,6 +172,7 @@ class RegistroFilaSerializer(NomeFilaSerializer):
         fields = (
             'id',
             'publicacao_id',
+            'origem',
             'competencia',
             'versao',
             'publicada_em',
@@ -161,6 +181,8 @@ class RegistroFilaSerializer(NomeFilaSerializer):
             'especialidade_slug',
             'especialidade_tipo',
             'especialidade_tipo_display',
+            'procedimento',
+            'unidade_solicitante',
             'data_solicitacao',
             'nome_mascarado',
             'ano_nascimento',
@@ -349,14 +371,14 @@ class AtualizacaoFilaSerializer(serializers.Serializer):
 
 
 class AtualizacaoFilaRespostaSerializer(serializers.Serializer):
-    publicacao_id = serializers.IntegerField()
-    especialidade_id = serializers.IntegerField()
-    competencia = serializers.DateField()
-    versao = serializers.IntegerField()
-    status = serializers.ChoiceField(choices=PublicacaoFila.Status.choices)
+    publicacao_id = serializers.IntegerField(source='publicacao.pk')
+    especialidade_id = serializers.IntegerField(source='publicacao.especialidade_id')
+    competencia = serializers.DateField(source='publicacao.competencia')
+    versao = serializers.IntegerField(source='publicacao.versao')
+    status = serializers.ChoiceField(source='publicacao.status', choices=PublicacaoFila.Status.choices)
     registros_importados = serializers.IntegerField()
     publicacoes_substituidas = serializers.ListField(
         child=serializers.IntegerField(),
     )
-    importado_em = serializers.DateTimeField()
-    publicada_em = serializers.DateTimeField()
+    importado_em = serializers.DateTimeField(source='publicacao.importado_em')
+    publicada_em = serializers.DateTimeField(source='publicacao.publicada_em')

@@ -21,7 +21,7 @@ def inativar_registro(*, registro_id, usuario, motivo):
         acao=AuditoriaOperacao.Acao.INATIVACAO,
         alvo_tipo='RegistroFila',
         alvo_id=registro.id,
-        codigo_solicitacao=registro.codigo_solicitacao,
+        codigo_solicitacao=registro.codigo_solicitacao or '',
         motivo=motivo,
     )
     return registro
@@ -43,7 +43,7 @@ def reativar_registro(*, registro_id, usuario, motivo):
         acao=AuditoriaOperacao.Acao.REATIVACAO,
         alvo_tipo='RegistroFila',
         alvo_id=registro.id,
-        codigo_solicitacao=registro.codigo_solicitacao,
+        codigo_solicitacao=registro.codigo_solicitacao or '',
         motivo=motivo,
     )
     return registro

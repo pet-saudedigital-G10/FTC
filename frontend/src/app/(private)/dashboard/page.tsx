@@ -138,7 +138,7 @@ export default function DashboardPage() {
 
   function handleRegistroInativado(registro: RegistroFila) {
     setSuccessMessage(
-      `Registro #${registro.codigo_solicitacao} (${registro.nome_mascarado}) inativado com sucesso e registrado na auditoria.`,
+      `Registro #${registro.codigo_solicitacao ?? registro.id} (${registro.nome_mascarado}) inativado com sucesso e registrado na auditoria.`,
     );
     setReloadKey((value) => value + 1);
   }
@@ -364,7 +364,7 @@ export default function DashboardPage() {
                     <td className="px-4 py-3 font-semibold text-[#002A58]">#{registro.posicao}</td>
                     <td className="px-4 py-3">
                       <p className="font-medium text-slate-800">{registro.especialidade_nome}</p>
-                      <p className="text-xs text-slate-500">{registro.especialidade_tipo_display}</p>
+                      <p className="text-xs text-slate-500">{registro.especialidade_tipo_display} · {registro.origem}</p>
                     </td>
                     <td className="px-4 py-3 text-slate-700">{registro.nome_mascarado}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-700">{registro.codigo_solicitacao}</td>

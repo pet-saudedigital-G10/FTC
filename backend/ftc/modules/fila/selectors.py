@@ -383,6 +383,9 @@ def get_historico_solicitacao_paciente(
     ):
         return RegistroFila.objects.none()
 
+    if not registro.codigo_solicitacao:
+        return RegistroFila.objects.filter(pk=registro.pk).select_related('publicacao')
+
     return (
         RegistroFila.objects
         .filter(

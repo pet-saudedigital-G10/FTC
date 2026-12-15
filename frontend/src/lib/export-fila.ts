@@ -30,7 +30,7 @@ export function exportarRegistrosCSV(registros: RegistroFila[]) {
       item.especialidade_nome,
       item.especialidade_tipo_display,
       item.nome_mascarado,
-      item.codigo_solicitacao,
+      item.codigo_solicitacao ?? "",
       item.tipo_display,
       item.prioridade_display,
       item.situacao_display,

@@ -1,6 +1,7 @@
 const dateFormatter = new Intl.DateTimeFormat("pt-BR");
 
-export function formatDateBR(value: string) {
+export function formatDateBR(value: string | null) {
+  if (!value) return "";
   const date = new Date(`${value}T00:00:00`);
   return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
 }
