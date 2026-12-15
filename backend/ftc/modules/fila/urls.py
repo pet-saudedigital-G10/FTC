@@ -9,6 +9,7 @@ from ftc.modules.fila.views import (
     EspecialidadeListView,
     FilaOpcoesView,
     RegistroFilaComprovanteView,
+    RegistroFilaExportarPDFView,
     RegistroFilaHistoricoView,
     RegistroFilaInativarView,
     RegistroFilaListView,
@@ -44,6 +45,11 @@ urlpatterns = [
     ),
     path('cidadao/filas/', CidadaoRegistroFilaListView.as_view(), name='cidadao-filas'),
     path('filas/registros/', RegistroFilaListView.as_view(), name='fila-registro-list'),
+    path(
+        'filas/registros/exportar/',
+        RegistroFilaExportarPDFView.as_view(),
+        name='fila-registro-exportar',
+    ),
     path(
         'filas/registros/<int:pk>/comprovante/',
         RegistroFilaComprovanteView.as_view(),

@@ -10,6 +10,8 @@ from .inativacao import (
     reativar_registro,
 )
 
+from .exportacao_pdf import gerar_pdf_lista_espera
+
 __all__ = [
     'ErroImportacaoPDF',
     'ResultadoAtualizacaoFila',
@@ -17,4 +19,5 @@ __all__ = [
     'extrair_registros_pdf',
     'inativar_registro',
     'reativar_registro',
+    'gerar_pdf_lista_espera',
 ]
