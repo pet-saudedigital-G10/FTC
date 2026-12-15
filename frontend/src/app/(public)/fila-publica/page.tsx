@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { Search, Printer, SlidersHorizontal, FileText } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Search, Printer, SlidersHorizontal } from "lucide-react";
+import { filaQuery, formatDateBR } from "@/lib/fila";
 import { apiFetch, onlyDigits } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
-import type { FilaOpcoes, RegistroFila } from "@/lib/api-types";
+import type {
+  Especialidade,
+  FilaOpcoes,
+  LinhaFilaPublica,
+} from "@/lib/api-types";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -14,33 +19,60 @@ type AbaAtiva = "individual" | "lista-geral";
 
 type PosicaoResult = {
   encontrado: boolean;
-  filas: {
-    posicao: number;
-    prioridade: number;
-    prioridade_display: string;
-    situacao: string;
-    situacao_display: string;
-    especialidade: string;
-    tipo_especialidade: string;
-    competencia: string;
-    nome_mascarado: string;
-    data_solicitacao: string;
-  }[];
+  filas: LinhaFilaPublica[];
 };
+
+const colunas = [
+  "Posição na fila", "Data de solicitação", "Protocolo", "Nome", "CNS",
+  "Procedimento / Exame", "Unidade solicitante (UBS)", "Prioridade",
+];
+
+const coresPrioridade: Record<number, string> = {
+  1: "bg-red-50 text-red-800",
+  2: "bg-amber-50 text-amber-900",
+  3: "bg-emerald-50 text-emerald-800",
+  4: "bg-sky-50 text-sky-800",
+};
+
+function TabelaFila({ registros }: { registros: LinhaFilaPublica[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table aria-label="Fila de espera" className="w-full min-w-[960px] border-collapse text-left text-sm text-slate-700">
+        <thead className="bg-slate-50 text-xs text-slate-600">
+          <tr>
+            {colunas.map((coluna) => (
+              <th key={coluna} scope="col" className="px-3 py-3 font-semibold">{coluna}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {registros.map((reg, i) => (
+            <tr key={i} className="border-b border-slate-100 hover:bg-slate-50 [&>td]:px-3 [&>td]:py-3">
+              <td className="font-semibold text-purple-700">{reg.posicao}º</td>
+              <td className="tabular-nums">{formatDateBR(reg.data_solicitacao)}</td>
+              <td className="font-mono text-xs font-semibold text-[#004080]">{reg.codigo_solicitacao}</td>
+              <td className="max-w-40 break-words font-medium">{reg.nome_mascarado}</td>
+              <td className="whitespace-nowrap font-mono text-xs">{reg.cns_mascarado}</td>
+              <td className="min-w-40">{reg.procedimento}</td>
+              <td className="min-w-40">{reg.unidade_solicitante}</td>
+              <td>
+                {reg.prioridade != null && (
+                  <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${coresPrioridade[reg.prioridade]}`}>
+                    P{reg.prioridade}
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function formatDate(value: string) {
-  try {
-    return new Intl.DateTimeFormat("pt-BR").format(
-      new Date(`${value}T00:00:00`),
-    );
-  } catch {
-    return value;
-  }
-}
 
 function formatCpf(value: string) {
   const d = onlyDigits(value).slice(0, 11);
@@ -90,21 +122,26 @@ function FilterSelect({
   onChange,
   options,
   placeholder,
+  disabled = false,
+  className = "",
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   options: { value: string | number; label: string }[];
   placeholder?: string;
+  disabled?: boolean;
+  className?: string;
 }) {
   return (
-    <div className="flex flex-col gap-1 min-w-[160px]">
-      <label className="text-xs text-slate-500">{label}*</label>
+    <label className={`flex flex-col gap-1 min-w-[160px] ${className}`}>
+      <span className="text-xs text-slate-500">{label}</span>
       <div className="relative">
         <select
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full appearance-none rounded border border-slate-300 bg-white px-3 py-2.5 pr-8 text-sm text-slate-800 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+          disabled={disabled}
+          className="w-full appearance-none rounded border border-slate-300 bg-white px-3 py-2.5 pr-8 text-sm text-slate-800 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400"
         >
           {placeholder && (
             <option value="">{placeholder}</option>
@@ -119,7 +156,7 @@ function FilterSelect({
           ▾
         </span>
       </div>
-    </div>
+    </label>
   );
 }
 
@@ -152,55 +189,30 @@ function HeroBanner() {
 // Individual tab
 // ---------------------------------------------------------------------------
 
-function gerarComprovante(filas: PosicaoResult["filas"]) {
-  const payload = {
-    filas,
-    emitido_em: new Date().toISOString(),
-    protocolo: `FTC-${Date.now().toString(36).toUpperCase()}`,
-  };
-  // localStorage é compartilhado entre abas da mesma origem (sessionStorage não é)
-  localStorage.setItem("comprovante_fila", JSON.stringify(payload));
-  window.open("/fila-publica/comprovante", "_blank");
-}
-
-function AbaIndividual({ opcoes }: { opcoes: FilaOpcoes | null }) {
-  const [tipo, setTipo] = useState("pendentes");
-  const [situacao, setSituacao] = useState("");
+function AbaIndividual() {
   const [busca, setBusca] = useState("");
   const [resultado, setResultado] = useState<PosicaoResult | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState("");
 
-  // Set default situacao when opcoes load
-  useEffect(() => {
-    if (opcoes?.situacoes?.length && !situacao) {
-      setSituacao(String(opcoes.situacoes[0].value));
-    }
-  }, [opcoes, situacao]);
-
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
     setError("");
 
     const trimmed = busca.trim();
-    if (!trimmed) {
-      setError("Informe o CPF, CNS ou número do protocolo.");
+    const cpfDigits = onlyDigits(trimmed);
+    if (cpfDigits.length !== 11) {
+      setError("Informe um CPF válido com 11 dígitos.");
       return;
     }
-
-    const cpfDigits = onlyDigits(trimmed);
 
     setIsSearching(true);
     setHasSearched(false);
 
     try {
-      const params = new URLSearchParams();
-      if (tipo) params.set("tipo", tipo);
-      if (situacao) params.set("situacao", situacao);
-
       const data = await apiFetch<PosicaoResult>(
-        `${apiRoutes.filaPosicao}`,
+        `${apiRoutes.filaPosicao}?visao=publica`,
         {
           method: "POST",
           cache: "no-store",
@@ -219,9 +231,6 @@ function AbaIndividual({ opcoes }: { opcoes: FilaOpcoes | null }) {
     }
   }
 
-  const tiposOpcoes = opcoes?.tipos ?? [];
-  const situacoesOpcoes = opcoes?.situacoes ?? [];
-
   return (
     <div>
       {/* Filters */}
@@ -229,28 +238,20 @@ function AbaIndividual({ opcoes }: { opcoes: FilaOpcoes | null }) {
         onSubmit={handleSearch}
         className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100"
       >
-        <FilterSelect
-          label="Tipo"
-          value={tipo}
-          onChange={setTipo}
-          options={tiposOpcoes}
-          placeholder="Todos"
-        />
-        <FilterSelect
-          label="Situação"
-          value={situacao}
-          onChange={setSituacao}
-          options={situacoesOpcoes}
-          placeholder="Todas"
-        />
-        {/* CPF / CNS / protocolo input */}
+        {/* O endpoint público consulta exclusivamente pelo CPF. */}
         <div className="flex flex-col gap-1 flex-1 min-w-[220px]">
-          <label className="text-xs text-slate-500 invisible">Busca</label>
+          <label htmlFor="consulta-cpf" className="text-xs text-slate-500">
+            CPF
+          </label>
           <input
+            id="consulta-cpf"
             type="text"
             value={busca}
-            onChange={(e) => setBusca(e.target.value)}
-            placeholder="CPF, CNS ou o número do protocolo*"
+            onChange={(e) => setBusca(formatCpf(e.target.value))}
+            placeholder="000.000.000-00"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={14}
             className="rounded border border-slate-300 px-3 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
           />
         </div>
@@ -298,67 +299,7 @@ function AbaIndividual({ opcoes }: { opcoes: FilaOpcoes | null }) {
 
         {hasSearched && resultado && (
           resultado.encontrado && resultado.filas.length > 0 ? (
-            <div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                      <th className="py-3 pr-4 font-medium">Paciente</th>
-                      <th className="py-3 pr-4 font-medium">Especialidade</th>
-                      <th className="py-3 pr-4 font-medium">Tipo</th>
-                      <th className="py-3 pr-4 font-medium">Situação</th>
-                      <th className="py-3 pr-4 font-medium">Posição</th>
-                      <th className="py-3 pr-4 font-medium">Competência</th>
-                      <th className="py-3 font-medium">Solicitação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resultado.filas.map((fila, i) => (
-                      <tr
-                        key={i}
-                        className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
-                      >
-                        <td className="py-3 pr-4 font-medium text-slate-800">
-                          {fila.nome_mascarado}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-700">
-                          {fila.especialidade}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-600">
-                          {fila.tipo_especialidade}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                            {fila.situacao_display}
-                          </span>
-                        </td>
-                        <td className="py-3 pr-4 font-semibold text-purple-700">
-                          #{fila.posicao}
-                        </td>
-                        <td className="py-3 pr-4 text-slate-600">
-                          {fila.competencia}
-                        </td>
-                        <td className="py-3 text-slate-600">
-                          {formatDate(fila.data_solicitacao)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Botão gerar comprovante */}
-              <div className="mt-5 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => gerarComprovante(resultado.filas)}
-                  className="inline-flex items-center gap-2 rounded bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 transition-colors shadow-sm"
-                >
-                  <FileText className="h-4 w-4" />
-                  Gerar Comprovante
-                </button>
-              </div>
-            </div>
+            <TabelaFila registros={resultado.filas} />
           ) : (
             <EmptyState message="Nenhum registro encontrado para as informações informadas." />
           )
@@ -372,114 +313,86 @@ function AbaIndividual({ opcoes }: { opcoes: FilaOpcoes | null }) {
 // Lista Geral tab
 // ---------------------------------------------------------------------------
 
-function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
-  const [especialidade, setEspecialidade] = useState("");
-  const [tipo, setTipo] = useState("");
-  const [situacao, setSituacao] = useState("");
-  const [prioridade, setPrioridade] = useState("");
-  const [registros, setRegistros] = useState<RegistroFila[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  const [error, setError] = useState("");
+function AbaListaGeral({
+  opcoes,
+  especialidades,
+  loadingEspecialidades,
+  especialidadesError,
+}: {
+  opcoes: FilaOpcoes | null;
+  especialidades: Especialidade[];
+  loadingEspecialidades: boolean;
+  especialidadesError: string;
+}) {
+  const [filters, setFilters] = useState({
+    especialidade: "",
+    prioridade: "",
+  });
+  const { especialidade, prioridade } = filters;
+  const [result, setResult] = useState<{
+    registros: LinhaFilaPublica[];
+    error: string;
+  } | null>(null);
+  const registros = result?.registros ?? [];
+  const error = result?.error ?? "";
+  const isSearching = Boolean(especialidade) && result === null;
+  const hasSearched = result !== null && !error;
 
-  // Set default situacao when opcoes load
+  function updateFilter(key: keyof typeof filters, value: string) {
+    setFilters((current) => ({ ...current, [key]: value }));
+    setResult(null);
+  }
+
   useEffect(() => {
-    if (opcoes?.situacoes?.length && !situacao) {
-      setSituacao(String(opcoes.situacoes[0].value));
-    }
-    if (opcoes?.tipos?.length && !tipo) {
-      setTipo(String(opcoes.tipos[0].value));
-    }
-  }, [opcoes, situacao, tipo]);
+    if (!filters.especialidade) return;
 
-  const handleSearch = useCallback(async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    setError("");
-    setIsSearching(true);
-    setHasSearched(false);
+    const controller = new AbortController();
+    apiFetch<LinhaFilaPublica[]>(apiRoutes.filaRegistros + filaQuery({ ...filters, visao: "publica" }), {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted) setResult({ registros: data, error: "" });
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setResult({
+          registros: [],
+          error: err instanceof Error ? err.message : "Não foi possível carregar a lista.",
+        });
+      });
 
-    try {
-      const params = new URLSearchParams();
-      if (especialidade) params.set("especialidade", especialidade);
-      if (tipo) params.set("tipo", tipo);
-      if (situacao) params.set("situacao", situacao);
-      if (prioridade) params.set("prioridade", prioridade);
+    return () => controller.abort();
+  }, [filters]);
 
-      const query = params.toString();
-      const data = await apiFetch<RegistroFila[]>(
-        `${apiRoutes.filaRegistros}${query ? `?${query}` : ""}`,
-        { cache: "no-store" },
-      );
-      setRegistros(data);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Não foi possível carregar a lista.",
-      );
-      setRegistros([]);
-    } finally {
-      setIsSearching(false);
-      setHasSearched(true);
-    }
-  }, [especialidade, tipo, situacao, prioridade]);
-
-  const tiposOpcoes = opcoes?.tipos ?? [];
-  const situacoesOpcoes = opcoes?.situacoes ?? [];
   const prioridadesOpcoes = opcoes?.prioridades ?? [];
 
   return (
     <div>
       {/* Filters */}
-      <form
-        onSubmit={handleSearch}
-        className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100"
-      >
-        {/* Especialidade text search */}
-        <div className="flex flex-col gap-1 w-full">
-          <label className="text-xs text-slate-500 sr-only">Consulta ou exame</label>
-          <div className="relative">
-            <input
-              type="text"
-              value={especialidade}
-              onChange={(e) => setEspecialidade(e.target.value)}
-              placeholder="Consulta ou exame*"
-              className="w-full rounded border border-slate-300 px-3 py-2.5 pr-10 text-sm text-slate-800 placeholder-slate-400 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
-            />
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-          </div>
-        </div>
+      <div className="flex flex-wrap items-end gap-3 px-6 py-5 border-b border-slate-100">
+        <FilterSelect
+          label="Procedimento / Exame"
+          value={especialidade}
+          onChange={(value) => updateFilter("especialidade", value)}
+          options={especialidades.map((item) => ({
+            value: item.id,
+            label: `${item.nome} — ${item.tipo_display}`,
+          }))}
+          placeholder={loadingEspecialidades ? "Carregando especialidades..." : "Selecione uma especialidade"}
+          disabled={loadingEspecialidades || especialidades.length === 0}
+          className="w-full"
+        />
 
-        <FilterSelect
-          label="Tipo"
-          value={tipo}
-          onChange={setTipo}
-          options={tiposOpcoes}
-          placeholder="Todos"
-        />
-        <FilterSelect
-          label="Situação"
-          value={situacao}
-          onChange={setSituacao}
-          options={situacoesOpcoes}
-          placeholder="Todas"
-        />
         <FilterSelect
           label="Prioridade"
           value={prioridade}
-          onChange={setPrioridade}
+          onChange={(value) => updateFilter("prioridade", value)}
           options={prioridadesOpcoes}
           placeholder="Todas as prioridades"
         />
 
-        {/* Action buttons */}
         <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={isSearching}
-            className="inline-flex items-center gap-2 rounded bg-purple-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-purple-700 disabled:opacity-60 transition-colors"
-          >
-            <Search className="h-4 w-4" />
-            {isSearching ? "Pesquisando..." : "Pesquisar"}
-          </button>
           <button
             type="button"
             title="Imprimir"
@@ -492,18 +405,21 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
             type="button"
             title="Limpar filtros"
             onClick={() => {
-              setEspecialidade("");
-              setPrioridade("");
-              setRegistros([]);
-              setHasSearched(false);
-              setError("");
+              setFilters({ especialidade: "", prioridade: "" });
+              setResult(null);
             }}
             className="inline-flex items-center justify-center rounded border border-slate-300 p-2.5 text-slate-600 hover:bg-slate-50 transition-colors"
           >
             <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
-      </form>
+      </div>
+
+      {especialidadesError && (
+        <div className="mx-6 mt-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+          {especialidadesError}
+        </div>
+      )}
 
       {/* Error */}
       {error && (
@@ -514,12 +430,18 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
 
       {/* Results */}
       <div className="px-6 py-4">
-        {!hasSearched && !error && (
-          <EmptyState message='Preencha as informações solicitadas e clique em "Pesquisar" para visualizá-las.' />
+        {isSearching && (
+          <p className="py-10 text-center text-sm text-slate-500">
+            Carregando a fila de espera mais recente...
+          </p>
         )}
 
-        {hasSearched && registros.length === 0 && !error && (
-          <EmptyState message="Nenhum registro encontrado para os filtros selecionados." />
+        {!especialidade && !isSearching && !error && (
+          <EmptyState message="Selecione uma especialidade para visualizar a fila de espera mais recente." />
+        )}
+
+        {especialidade && hasSearched && registros.length === 0 && !error && (
+          <EmptyState message="Não há registros publicados para esta especialidade no momento." />
         )}
 
         {hasSearched && registros.length > 0 && (
@@ -527,55 +449,7 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
             <div className="mb-3 text-xs text-slate-500">
               {registros.length} registro{registros.length !== 1 ? "s" : ""} encontrado{registros.length !== 1 ? "s" : ""}
             </div>
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                  <th className="py-3 pr-4 font-medium">Posição</th>
-                  <th className="py-3 pr-4 font-medium">Nome</th>
-                  <th className="py-3 pr-4 font-medium">Especialidade</th>
-                  <th className="py-3 pr-4 font-medium">Tipo</th>
-                  <th className="py-3 pr-4 font-medium">Situação</th>
-                  <th className="py-3 pr-4 font-medium">Prioridade</th>
-                  <th className="py-3 pr-4 font-medium">Código</th>
-                  <th className="py-3 font-medium">Solicitação</th>
-                </tr>
-              </thead>
-              <tbody>
-                {registros.map((reg) => (
-                  <tr
-                    key={reg.id}
-                    className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
-                  >
-                    <td className="py-3 pr-4 font-semibold text-purple-700">
-                      #{reg.posicao}
-                    </td>
-                    <td className="py-3 pr-4 font-medium text-slate-800">
-                      {reg.nome_mascarado}
-                    </td>
-                    <td className="py-3 pr-4 text-slate-700">
-                      {reg.especialidade_nome}
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600 text-xs">
-                      {reg.especialidade_tipo_display}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-                        {reg.situacao_display}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600 text-xs">
-                      {reg.prioridade_display}
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-xs text-slate-600">
-                      {reg.codigo_solicitacao}
-                    </td>
-                    <td className="py-3 text-slate-600">
-                      {formatDate(reg.data_solicitacao)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <TabelaFila registros={registros} />
           </div>
         )}
       </div>
@@ -590,11 +464,43 @@ function AbaListaGeral({ opcoes }: { opcoes: FilaOpcoes | null }) {
 export default function FilaPublicaPage() {
   const [aba, setAba] = useState<AbaAtiva>("individual");
   const [opcoes, setOpcoes] = useState<FilaOpcoes | null>(null);
+  const [especialidades, setEspecialidades] = useState<Especialidade[]>([]);
+  const [loadingEspecialidades, setLoadingEspecialidades] = useState(true);
+  const [especialidadesError, setEspecialidadesError] = useState("");
 
   useEffect(() => {
+    let active = true;
+
     apiFetch<FilaOpcoes>(apiRoutes.filaOpcoes, { cache: "no-store" })
-      .then(setOpcoes)
-      .catch(() => {/* silently ignore; selects stay empty */});
+      .then((data) => {
+        if (active) setOpcoes(data);
+      })
+      .catch(() => {
+        if (active) setOpcoes(null);
+      });
+
+    apiFetch<Especialidade[]>(apiRoutes.filaEspecialidades, {
+      cache: "no-store",
+    })
+      .then((data) => {
+        if (active) setEspecialidades(data);
+      })
+      .catch((requestError) => {
+        if (active) {
+          setEspecialidadesError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Não foi possível carregar as especialidades.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingEspecialidades(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -636,9 +542,14 @@ export default function FilaPublicaPage() {
 
         {/* Tab content */}
         {aba === "individual" ? (
-          <AbaIndividual opcoes={opcoes} />
+          <AbaIndividual />
         ) : (
-          <AbaListaGeral opcoes={opcoes} />
+          <AbaListaGeral
+            opcoes={opcoes}
+            especialidades={especialidades}
+            loadingEspecialidades={loadingEspecialidades}
+            especialidadesError={especialidadesError}
+          />
         )}
       </div>
     </div>

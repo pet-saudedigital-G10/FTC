@@ -63,6 +63,9 @@ class Paciente(models.Model):
     def __str__(self):
         return self.nome_completo or f'Paciente {self.pk}'
 
+class EspecialidadeManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(ativo=True)
 
 class Especialidade(models.Model):
     class Tipo(models.TextChoices):
@@ -77,6 +80,8 @@ class Especialidade(models.Model):
         default=Tipo.CONSULTA,
     )
     ativo = models.BooleanField(default=True)
+    objects = EspecialidadeManager()
+    all_objects = models.Manager()
 
     class Meta:
         db_table = 'especialidades'
@@ -112,11 +117,15 @@ class PublicacaoFila(models.Model):
         default=1,
         validators=[MinValueValidator(1)],
     )
-    arquivo_original = models.FileField(upload_to='filas/%Y/%m/')
+    class Origem(models.TextChoices):
+        PDF = 'PDF', 'PDF'
+        SISREG = 'SISREG', 'SISREG'
+
+    origem = models.CharField(max_length=10, choices=Origem.choices, default=Origem.PDF)
+    arquivo_original = models.FileField(upload_to='filas/%Y/%m/', blank=True)
     hash_arquivo = models.CharField(
         max_length=64,
-        unique=True,
-        help_text='SHA-256 do arquivo importado.',
+        help_text='SHA-256 do arquivo importado ou dos dados do SISREG.',
     )
     status = models.CharField(
         max_length=10,
@@ -134,12 +143,25 @@ class PublicacaoFila(models.Model):
     publicada_em = models.DateTimeField(null=True, blank=True)
     observacao = models.TextField(blank=True)
 
+    inativado_em = models.DateTimeField(null=True, blank=True)
+    inativado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True
+    )
+    motivo_inativacao = models.TextField(blank=True)
+
     class Meta:
         db_table = 'publicacoes_fila'
         verbose_name = 'Publicacao da fila'
         verbose_name_plural = 'Publicacoes das filas'
         ordering = ['-competencia', 'especialidade', '-versao']
         constraints = [
+            models.UniqueConstraint(
+                fields=['especialidade', 'hash_arquivo'],
+                name='arquivo_unico_por_especialidade',
+            ),
             models.UniqueConstraint(
                 fields=['especialidade', 'competencia', 'versao'],
                 name='publicacao_especialidade_competencia_versao_unicas',
@@ -157,12 +179,29 @@ class PublicacaoFila(models.Model):
             f'{self.competencia:%m/%Y} - v{self.versao}'
         )
 
+class RegistroFilaManager(models.Manager):
+    def visiveis(self):
+        return self.get_queryset().filter(inativado_em__isnull=True)
 
 class RegistroFila(models.Model):
     class Prioridade(models.IntegerChoices):
         NIVEL_1 = 1, 'Prioridade 1'
         NIVEL_2 = 2, 'Prioridade 2'
         NIVEL_3 = 3, 'Prioridade 3'
+        NIVEL_4 = 4, 'Prioridade 4'
+
+        @property
+        def descricao(self):
+            return {
+                self.NIVEL_1: 'Maior gravidade',
+                self.NIVEL_2: 'Intermediária',
+                self.NIVEL_3: 'Sem risco imediato',
+                self.NIVEL_4: 'Menor prioridade',
+            }[self]
+
+        @property
+        def rotulo_filtro(self):
+            return f'{self.value} - {self.descricao} (P{self.value})'
 
     class Tipo(models.TextChoices):
         SOLICITADAS = 'SOLICITADAS', 'Solicitadas'
@@ -199,8 +238,11 @@ class RegistroFila(models.Model):
         blank=True,
         related_name='registros_fila',
     )
-    data_solicitacao = models.DateField()
-    nome_mascarado = models.CharField(max_length=255)
+    data_solicitacao = models.DateField(null=True, blank=True)
+    procedimento = models.CharField(max_length=500, blank=True)
+    unidade_solicitante = models.CharField(max_length=255, blank=True)
+    classificacao_original = models.CharField(max_length=100, blank=True)
+    nome_mascarado = models.CharField(max_length=255, blank=True)
     ano_nascimento = models.PositiveSmallIntegerField(null=True, blank=True)
     cpf_mascarado = models.CharField(max_length=20, blank=True)
     cns_mascarado = models.CharField(max_length=20, blank=True)
@@ -209,12 +251,13 @@ class RegistroFila(models.Model):
         choices=Paciente.Sexo.choices,
         default=Paciente.Sexo.NAO_INFORMADO,
     )
-    codigo_solicitacao = models.CharField(max_length=50)
+    codigo_solicitacao = models.CharField(max_length=50, null=True, blank=True)
     posicao = models.PositiveIntegerField(validators=[MinValueValidator(1)])
     prioridade = models.PositiveSmallIntegerField(
         choices=Prioridade.choices,
+        null=True, blank=True,
         default=Prioridade.NIVEL_3,
-        validators=[MinValueValidator(1), MaxValueValidator(3)],
+        validators=[MinValueValidator(1), MaxValueValidator(4)],
     )
     tipo = models.CharField(
         max_length=20,
@@ -228,6 +271,16 @@ class RegistroFila(models.Model):
         verbose_name='Situação',
     )
     criado_em = models.DateTimeField(auto_now_add=True)
+    objects = RegistroFilaManager()
+
+    inativado_em = models.DateTimeField(null=True, blank=True)
+    inativado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True
+    )
+    motivo_inativacao = models.TextField(blank=True)
 
     class Meta:
         db_table = 'registros_fila'
@@ -264,3 +317,55 @@ class RegistroFila(models.Model):
             f'{self.publicacao} - posicao {self.posicao} - '
             f'{self.codigo_solicitacao}'
         )
+
+class AuditoriaOperacao(models.Model):
+    class Acao(models.TextChoices):
+        INATIVACAO = 'INATIVACAO', 'Inativação'
+        REATIVACAO = 'REATIVACAO', 'Reativação'
+        EXCLUSAO = 'EXCLUSAO', 'Exclusão Física'
+
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name='Usuário responsável'
+    )
+
+    acao = models.CharField(
+        max_length=20,
+        choices=Acao.choices,
+        verbose_name='Ação'
+    )
+
+    alvo_tipo = models.CharField(
+        max_length=50,
+        verbose_name='Tipo de Alvo'
+    )
+    alvo_id = models.IntegerField(
+        verbose_name='ID do Alvo'
+    )
+
+    codigo_solicitacao = models.CharField(
+        max_length=50,
+        blank=True,
+        verbose_name='Código da Solicitação'
+    )
+
+    motivo = models.TextField(
+        verbose_name='Motivo / Justificativa'
+    )
+
+    criado_em = models.DateTimeField(
+        auto_now_add=True,
+        verbose_name='Data/Hora da Ação'
+    )
+
+    class Meta:
+        db_table = 'auditoria_operacoes'
+        verbose_name = 'Auditoria de Operação'
+        verbose_name_plural = 'Auditorias de Operações'
+        ordering = ['-criado_em']
+
+    def __str__(self):
+        return f'{self.get_acao_display()} - {self.alvo_tipo} #{self.alvo_id} ({self.criado_em:%d/%m/%Y %H:%M})'

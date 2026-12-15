@@ -26,6 +26,25 @@ function normalizePath(path: string) {
   return path.startsWith("/") ? path : `/${path}`;
 }
 
+function comparablePath(path: string) {
+  return normalizePath(path).split(/[?#]/, 1)[0].replace(/\/+$/, "");
+}
+
+const publicApiPaths = [
+  apiRoutes.adminLogin,
+  apiRoutes.cidadaoLogin,
+  apiRoutes.cidadaoRegister,
+  apiRoutes.filaRegistros,
+  apiRoutes.filaEspecialidades,
+  apiRoutes.filaOpcoes,
+  apiRoutes.filaPosicao,
+  apiRoutes.pacientes,
+].map(comparablePath);
+
+function isPublicRequest(path: string) {
+  return publicApiPaths.includes(comparablePath(path));
+}
+
 function browserStorage() {
   return typeof window === "undefined" ? null : window.localStorage;
 }
@@ -103,10 +122,13 @@ async function readBody(response: Response): Promise<ApiResponseBody> {
   return text || null;
 }
 
-function requestHeaders(options: RequestInit) {
+function requestHeaders(path: string, options: RequestInit) {
   const headers = new Headers(options.headers);
-  const token = authToken();
-  if (options.body && !headers.has("Content-Type")) {
+  const token = isPublicRequest(path) ? null : authToken();
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
+
+  if (options.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (token && !headers.has("Authorization")) {
@@ -118,7 +140,7 @@ function requestHeaders(options: RequestInit) {
 function request(path: string, options: RequestInit) {
   return fetch(`${API_PROXY_BASE}${normalizePath(path)}`, {
     ...options,
-    headers: requestHeaders(options),
+    headers: requestHeaders(path, options),
     credentials: "omit",
   });
 }
@@ -168,12 +190,13 @@ async function refreshAccessToken() {
 }
 
 function canRefresh(path: string) {
-  return !path.includes("/login/") &&
+  return !isPublicRequest(path) &&
+    !path.includes("/login/") &&
     !path.includes("/refresh/") &&
     !path.includes("/logout/");
 }
 
-export async function apiFetch<TResponse>(
+async function apiResponse(
   path: string,
   options: RequestInit = {},
 ) {
@@ -184,15 +207,30 @@ export async function apiFetch<TResponse>(
     if (refreshed) response = await request(path, options);
   }
 
-  const body = await readBody(response);
   if (!response.ok) {
+    const body = await readBody(response);
     throw new ApiError(
       bodyMessage(body, "Não foi possível concluir a solicitação."),
       response.status,
       body,
     );
   }
-  return body as TResponse;
+  return response;
+}
+
+export async function apiFetch<TResponse>(
+  path: string,
+  options: RequestInit = {},
+) {
+  return (await readBody(await apiResponse(path, options))) as TResponse;
+}
+
+export async function apiFetchPDF(path: string) {
+  const response = await apiResponse(path, { cache: "no-store" });
+  if (!response.headers.get("content-type")?.startsWith("application/pdf")) {
+    throw new Error("O servidor não retornou um PDF válido.");
+  }
+  return response.blob();
 }
 
 export async function logout(path: string) {

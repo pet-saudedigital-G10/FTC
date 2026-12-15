@@ -1,15 +1,32 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import {
+  Ban,
+  CheckCircle2,
+  FileSpreadsheet,
+  FileText,
+  Plus,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { filaQuery, formatDateBR } from "@/lib/fila";
 import { apiFetch } from "@/lib/api";
 import { apiRoutes } from "@/lib/api-routes";
 import type {
+  AtualizacaoFilaResposta,
   Especialidade,
   FilaOpcoes,
   RegistroFila,
 } from "@/lib/api-types";
+import {
+  exportarRegistrosCSV,
+  exportarRegistrosPDF,
+} from "@/lib/export-fila";
+import { AtualizarFilaModal } from "./subcomponents/AtualizarFilaModal";
+import { NovaEspecialidadeModal } from "./subcomponents/NovaEspecialidadeModal";
+import { InativarRegistroModal } from "./subcomponents/InativarRegistroModal";
 
 type Filters = {
   especialidade: string;
@@ -27,10 +44,6 @@ const initialFilters: Filters = {
   prioridade: "",
 };
 
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat("pt-BR").format(new Date(`${value}T00:00:00`));
-}
-
 export default function DashboardPage() {
   const [especialidades, setEspecialidades] = useState<Especialidade[]>([]);
   const [opcoes, setOpcoes] = useState<FilaOpcoes | null>(null);
@@ -38,8 +51,14 @@ export default function DashboardPage() {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [loadingMetadata, setLoadingMetadata] = useState(true);
   const [loadingRecords, setLoadingRecords] = useState(true);
+  const [exportingPDF, setExportingPDF] = useState(false);
   const [error, setError] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [registroParaInativar, setRegistroParaInativar] =
+    useState<RegistroFila | null>(null);
+  const [atualizarFilaOpen, setAtualizarFilaOpen] = useState(false);
+  const [novaEspecialidadeOpen, setNovaEspecialidadeOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -73,22 +92,20 @@ export default function DashboardPage() {
     };
   }, [reloadKey]);
 
+  const query = filaQuery(filters);
+
   useEffect(() => {
     let active = true;
     async function loadRecords() {
       setLoadingRecords(true);
       setError("");
-      const params = new URLSearchParams();
-      for (const [key, value] of Object.entries(filters)) {
-        if (value) params.set(key, value);
-      }
-      const path = `${apiRoutes.filaRegistros}${params.size ? `?${params}` : ""}`;
-
+      const path = apiRoutes.filaRegistros + query;
       try {
         const data = await apiFetch<RegistroFila[]>(path, { cache: "no-store" });
         if (active) setRegistros(data);
       } catch (requestError) {
         if (active) {
+          setRegistros([]);
           setError(
             requestError instanceof Error
               ? requestError.message
@@ -103,20 +120,62 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [filters, reloadKey]);
+  }, [query, reloadKey]);
 
-  const summary = useMemo(() => ({
-    total: registros.length,
-    solicitadas: registros.filter((item) => item.tipo === "SOLICITADAS").length,
-    pendentes: registros.filter((item) => item.tipo === "PENDENTES").length,
-    baixadas: registros.filter((item) => item.tipo === "BAIXADAS").length,
-  }), [registros]);
+  const summary = useMemo(
+    () => ({
+      total: registros.length,
+      solicitadas: registros.filter((item) => item.tipo === "SOLICITADAS").length,
+      pendentes: registros.filter((item) => item.tipo === "PENDENTES").length,
+      baixadas: registros.filter((item) => item.tipo === "BAIXADAS").length,
+    }),
+    [registros],
+  );
 
   function updateFilter(name: keyof Filters, value: string) {
     setFilters((current) => ({ ...current, [name]: value }));
   }
 
+  function handleRegistroInativado(registro: RegistroFila) {
+    setSuccessMessage(
+      `Registro #${registro.codigo_solicitacao ?? registro.id} (${registro.nome_mascarado}) inativado com sucesso e registrado na auditoria.`,
+    );
+    setReloadKey((value) => value + 1);
+  }
+
+  function handleFilaAtualizada(resultado: AtualizacaoFilaResposta) {
+    const especialidade = especialidades.find(
+      (item) => item.id === resultado.especialidade_id,
+    );
+    const nomeFila = especialidade ? ` de ${especialidade.nome}` : "";
+
+    setSuccessMessage(
+      `Fila${nomeFila} atualizada com sucesso! ${resultado.registros_importados} registro(s) importado(s) (versão ${resultado.versao}).`,
+    );
+    setReloadKey((value) => value + 1);
+  }
+
+  async function handleExportarPDF() {
+    setExportingPDF(true);
+    setError("");
+    try {
+      await exportarRegistrosPDF(query);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Falha ao exportar o PDF.");
+    } finally {
+      setExportingPDF(false);
+    }
+  }
+
+  function handleEspecialidadeCriada(especialidade: Especialidade) {
+    setSuccessMessage(
+      `${especialidade.tipo_display} — ${especialidade.nome} cadastrada. Ela já está disponível para receber uma fila.`,
+    );
+    setReloadKey((value) => value + 1);
+  }
+
   const isLoading = loadingMetadata || loadingRecords;
+  const canExport = !isLoading && registros.length > 0;
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
@@ -130,16 +189,82 @@ export default function DashboardPage() {
             Dados das publicações ativas disponibilizadas pela API.
           </p>
         </div>
-        <Button
-          variant="outline"
-          onClick={() => setReloadKey((value) => value + 1)}
-          disabled={isLoading}
-          className="gap-2"
-        >
-          <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
-          Atualizar
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={() => {
+              setSuccessMessage("");
+              setAtualizarFilaOpen(true);
+            }}
+            disabled={loadingMetadata}
+            className="gap-2 bg-[#004080] text-white hover:bg-[#002A58]"
+          >
+            <Upload className="h-4 w-4" />
+            Atualizar Fila
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setSuccessMessage("");
+              setNovaEspecialidadeOpen(true);
+            }}
+            disabled={loadingMetadata}
+            className="gap-2 border-[#004080] text-[#004080] hover:bg-blue-50"
+          >
+            <Plus className="h-4 w-4" />
+            Nova Especialidade
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => exportarRegistrosCSV(registros)}
+            disabled={!canExport}
+            className="gap-2 border-slate-300 text-[#002A58] hover:bg-slate-50"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+            Exportar CSV
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleExportarPDF}
+            disabled={!canExport || exportingPDF}
+            className="gap-2 border-slate-300 text-[#002A58] hover:bg-slate-50"
+          >
+            <FileText className="h-4 w-4 text-[#004080]" />
+            {exportingPDF ? "Gerando PDF…" : "Exportar PDF"}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => setReloadKey((value) => value + 1)}
+            disabled={isLoading}
+            className="gap-2"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
+            Atualizar
+          </Button>
+        </div>
       </div>
+
+      {successMessage && (
+        <div
+          className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+          role="status"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{successMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSuccessMessage("")}
+            className="text-xs font-medium text-emerald-700 hover:underline"
+          >
+            Dispensar
+          </button>
+        </div>
+      )}
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[
@@ -211,7 +336,9 @@ export default function DashboardPage() {
           <h2 className="font-semibold text-[#002A58]">Registros da fila</h2>
         </div>
         {error ? (
-          <p className="p-6 text-sm text-red-700" role="alert">{error}</p>
+          <p className="p-6 text-sm text-red-700" role="alert">
+            {error}
+          </p>
         ) : loadingRecords ? (
           <p className="p-6 text-sm text-slate-500">Carregando registros...</p>
         ) : registros.length === 0 ? (
@@ -228,6 +355,7 @@ export default function DashboardPage() {
                   <th className="px-4 py-3">Prioridade</th>
                   <th className="px-4 py-3">Situação</th>
                   <th className="px-4 py-3">Data</th>
+                  <th className="px-4 py-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -236,7 +364,7 @@ export default function DashboardPage() {
                     <td className="px-4 py-3 font-semibold text-[#002A58]">#{registro.posicao}</td>
                     <td className="px-4 py-3">
                       <p className="font-medium text-slate-800">{registro.especialidade_nome}</p>
-                      <p className="text-xs text-slate-500">{registro.especialidade_tipo_display}</p>
+                      <p className="text-xs text-slate-500">{registro.especialidade_tipo_display} · {registro.origem}</p>
                     </td>
                     <td className="px-4 py-3 text-slate-700">{registro.nome_mascarado}</td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-700">{registro.codigo_solicitacao}</td>
@@ -246,7 +374,22 @@ export default function DashboardPage() {
                         {registro.situacao_display}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-600">{formatDate(registro.data_solicitacao)}</td>
+                    <td className="px-4 py-3 text-slate-600">{formatDateBR(registro.data_solicitacao)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setSuccessMessage("");
+                          setRegistroParaInativar(registro);
+                        }}
+                        className="gap-1.5 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        Inativar
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -254,6 +397,24 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+
+      <InativarRegistroModal
+        registro={registroParaInativar}
+        onClose={() => setRegistroParaInativar(null)}
+        onSuccess={handleRegistroInativado}
+      />
+
+      <AtualizarFilaModal
+        open={atualizarFilaOpen}
+        especialidades={especialidades}
+        onClose={() => setAtualizarFilaOpen(false)}
+        onSuccess={handleFilaAtualizada}
+      />
+      <NovaEspecialidadeModal
+        open={novaEspecialidadeOpen}
+        onClose={() => setNovaEspecialidadeOpen(false)}
+        onSuccess={handleEspecialidadeCriada}
+      />
     </div>
   );
 }

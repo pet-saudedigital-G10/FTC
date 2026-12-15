@@ -7,7 +7,7 @@ from datetime import date
 
 # testando rota /pacientes
 from ftc.models import Paciente
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 
 class PacienteViewTest(APITestCase):
 

@@ -38,3 +38,21 @@ def mask_cns(value: str | None) -> str:
         return ''
 
     return f"{'*' * 11}{digits[-4:]}"
+
+
+def mask_queue_name(value: str | None) -> str:
+    texto = (value or '').strip()
+    if re.fullmatch(r'(?:[A-Za-zÀ-ÖØ-öø-ÿ]\.\s*)+', texto):
+        return texto
+    return mask_name(texto)
+
+
+def mask_queue_cns(value: str | None) -> str:
+    digits = re.sub(r'\D', '', value or '')
+    return f"{'*' * 11}{digits[-4:]}" if len(digits) >= 4 else ''
+
+
+def mask_queue_cpf(value: str | None) -> str:
+    if value and re.fullmatch(r'\*{3}\.\*{3}\.\*{3}-\d{2}', value):
+        return value
+    return mask_cpf(value)

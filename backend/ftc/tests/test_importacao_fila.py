@@ -1,6 +1,7 @@
 import shutil
 import tempfile
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -8,11 +9,13 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Table
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, PublicacaoFila, RegistroFila
-from ftc.services import (
+from ftc.modules.fila.services import (
     ErroImportacaoPDF,
     atualizar_fila_por_pdf,
     extrair_registros_pdf,
@@ -99,8 +102,97 @@ class AtualizacaoFilaAPITests(APITestCase):
             content_type='application/pdf',
         )
 
+    def pdf_prioridades(self, prioridades):
+        tabela = [
+            ['CONSULTA EM PEDIATRIA'] + [''] * 7,
+            ['DATA DA SOLICITACAO', 'NOME DO USUARIO', 'ANO DE NASCIMENTO',
+             'CPF', 'SEXO DO USUARIO', 'PRIORIDADE', 'COD. SOLICITACAO', 'POSICAO NA FILA'],
+        ]
+        for posicao, nivel in enumerate(prioridades, 1):
+            tabela.append([
+                '01/04/2026', 'Ana Maria', '1990', '11122233344', 'F', nivel,
+                str(100000000 + posicao), str(posicao),
+            ])
+        buffer = BytesIO()
+        canvas = Canvas(buffer, pagesize=(1300, 500))
+        grid = Table(tabela, style=[('GRID', (0, 0), (-1, -1), 1, 'black')])
+        grid.wrapOn(canvas, 1280, 480)
+        grid.drawOn(canvas, 10, 10)
+        canvas.save()
+        return self.arquivo(buffer.getvalue())
+
+    def test_importa_e_filtra_quatro_prioridades_em_pdf_real(self):
+        opcoes = self.client.get(reverse('fila-opcoes')).json()['prioridades']
+        self.assertEqual([item['value'] for item in opcoes], [1, 2, 3, 4])
+        self.assertEqual(opcoes[-1]['label'], '4 - Menor prioridade (P4)')
+        atualizar_fila_por_pdf(
+            arquivo=self.pdf_prioridades(['1', 'P2', '3', '4 - Menor prioridade (P4)', '4', '']),
+            especialidade=self.especialidade,
+            competencia=date(2026, 4, 1),
+            importado_por=self.staff,
+        )
+        self.assertIsNone(RegistroFila.objects.get(posicao=6).prioridade)
+        for nivel, posicoes in [(1, [1]), (2, [2]), (3, [3]), (4, [4, 5])]:
+            with self.subTest(nivel=nivel):
+                resposta = self.client.get(reverse('fila-registro-list'), {
+                    'especialidade': self.especialidade.pk,
+                    'prioridade': nivel,
+                })
+                self.assertEqual(resposta.status_code, status.HTTP_200_OK)
+                self.assertEqual([r['posicao'] for r in resposta.data], posicoes)
+                self.assertTrue(all(r['prioridade'] == nivel for r in resposta.data))
+
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
+    def test_importacao_com_multiplas_filas_e_campos_ausentes(self, abrir_pdf):
+        paginas = []
+        for nome in ['Psicologia', 'Pediatria']:
+            pagina = MagicMock()
+            pagina.extract_tables.return_value = [[
+                [f'FILA DE ESPERA {nome} - CENTRO'],
+                ['', 'NOME', 'CID', 'DATA DO ENCAMINHAMENTO', 'UBS DE REFERÊNCIA', 'CLASSIFICAÇÃO'],
+                ['1', '700000000001234', 'F81', '1/3/2026', 'UBS Central', 'BAIXO RISCO'],
+                ['2', '700000000004321', 'F81', '', '', ''],
+            ]]
+            paginas.append(pagina)
+        abrir_pdf.return_value.__enter__.return_value.pages = paginas
+        for especialidade in [
+            self.especialidade,
+            Especialidade.objects.create(nome='Psicologia', tipo='CONSULTA', slug='psicologia'),
+        ]:
+            resultado = atualizar_fila_por_pdf(
+                arquivo=self.arquivo(), especialidade=especialidade,
+                competencia=date(2026, 4, 1), importado_por=self.staff,
+            )
+            self.assertEqual(resultado.registros_importados, 2)
+            resposta = self.client.get(reverse('fila-registro-list'), {
+                'especialidade': especialidade.pk, 'visao': 'publica',
+            })
+            self.assertEqual(resposta.status_code, 200)
+            primeiro, segundo = resposta.json()
+            self.assertEqual(primeiro, {
+                'posicao': 1, 'data_solicitacao': '2026-03-01', 'codigo_solicitacao': None,
+                'nome_mascarado': '', 'cns_mascarado': '***********1234',
+                'procedimento': f'Consulta em {especialidade.nome}',
+                'unidade_solicitante': 'UBS Central', 'prioridade': None,
+            })
+            self.assertIsNone(segundo['data_solicitacao'])
+            self.assertEqual(segundo['unidade_solicitante'], '')
+
+    def test_prioridade_invalida_preserva_publicacao(self):
+        with self.assertRaisesMessage(ErroImportacaoPDF, 'Prioridade inválida'):
+            atualizar_fila_por_pdf(
+                arquivo=self.pdf_prioridades(['P4', 'P5']),
+                especialidade=self.especialidade,
+                competencia=date(2026, 4, 1),
+                importado_por=self.staff,
+            )
+        self.anterior.refresh_from_db()
+        self.assertEqual(self.anterior.status, PublicacaoFila.Status.PUBLICADA)
+        resposta = self.client.get(reverse('fila-registro-list'), {'prioridade': 5})
+        self.assertEqual(resposta.status_code, status.HTTP_400_BAD_REQUEST)
+
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     def test_staff_substitui_publicacao_e_preserva_historico(self, _extrair):
@@ -132,6 +224,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(atual.competencia, date(2026, 4, 1))
         self.assertEqual(atual.importado_por, self.staff)
         self.assertEqual(atual.registros.count(), 2)
+        self.assertEqual(atual.registros.filter(prioridade__isnull=True).count(), 2)
 
         publica = self.client.get(
             reverse('fila-registro-list'),
@@ -144,7 +237,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         )
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         side_effect=ErroImportacaoPDF('PDF fora do formato esperado.'),
     )
     def test_pdf_invalido_nao_altera_publicacao_atual(self, _extrair):
@@ -166,7 +259,7 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(PublicacaoFila.objects.count(), 1)
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     def test_mesmo_arquivo_nao_e_publicado_duas_vezes(self, _extrair):
@@ -232,11 +325,11 @@ class AtualizacaoFilaAPITests(APITestCase):
         self.assertEqual(PublicacaoFila.objects.count(), 1)
 
     @patch(
-        'ftc.services.importacao_fila.extrair_registros_pdf',
+        'ftc.modules.fila.services.importacao_pdf.extrair_registros_pdf',
         return_value=registros_extraidos(),
     )
     @patch(
-        'ftc.services.importacao_fila.RegistroFila.objects.bulk_create',
+        'ftc.modules.fila.services.importacao_pdf.RegistroFila.objects.bulk_create',
         side_effect=RuntimeError('falha simulada no banco'),
     )
     def test_falha_na_gravacao_reverte_banco_e_remove_arquivo(
@@ -287,7 +380,7 @@ class ExtracaoPDFTests(APITestCase):
         contexto.__enter__.return_value = documento
         return contexto
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_extrai_tabela_multipagina_e_mascara_dados(self, abrir_pdf):
         abrir_pdf.return_value = self.documento([
             [[
@@ -314,7 +407,7 @@ class ExtracaoPDFTests(APITestCase):
         self.assertEqual(registros[0]['cns_mascarado'], '***********2345')
         self.assertEqual(registros[1]['posicao'], 2)
 
-    @patch('ftc.services.importacao_fila.pdfplumber.open')
+    @patch('ftc.modules.fila.services.importacao_pdf.pdfplumber.open')
     def test_rejeita_especialidade_diferente_do_titulo(self, abrir_pdf):
         abrir_pdf.return_value = self.documento([[[
             ['CONSULTA EM CARDIOLOGIA', '', '', '', '', '', ''],

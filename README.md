@@ -250,16 +250,88 @@ curl -X POST http://127.0.0.1:8000/api/admin/filas/atualizar/ \
   -F "observacao=Atualizacao mensal"
 ```
 
-O importador exige uma tabela com data da solicitação, nome do usuário, ano de
-nascimento, CNS, sexo, código da solicitação e posição. O título do relatório
-deve corresponder ao tipo e ao nome da especialidade selecionada. Nomes e CNS são
-mascarados novamente pela API antes da publicação.
+O importador reconhece os modelos de regulação, planilha da Central e filas de
+reabilitação em `backend/docs`. Se houver várias filas no mesmo PDF, importe o
+arquivo uma vez por especialidade. O sistema seleciona a seção correspondente
+e rejeita uma segunda importação do mesmo arquivo para a mesma especialidade.
+
+A posição identifica a ordem na fila. Quando não há procedimento na linha, a
+consulta usa o tipo e o nome da especialidade. Campos ausentes ficam em branco.
+Na reabilitação, a data do encaminhamento é a data da solicitação e a UBS de
+referência é a unidade solicitante. Datas ilegíveis ficam em branco.
+A classificação de risco é armazenada separadamente, sem conversão automática
+para prioridade. A coluna `Prioridade` aceita 1 a 4, P1 a P4 ou os rótulos do
+filtro. Valores inválidos impedem a publicação.
+
+Somente o CPF completo, com ou sem pontuação, permite vincular uma linha a um
+paciente cadastrado. Se o CPF estiver ausente, mascarado ou sem correspondência,
+ou se o histórico da solicitação indicar outro paciente ou data, a linha fica
+sem vínculo pessoal. Relatórios antigos com apenas CNS continuam aceitos para
+a fila pública. O sistema mascara nome, CPF e CNS antes da publicação.
 
 O PDF inteiro é validado antes de qualquer troca. Em caso de sucesso, a publicação
 anterior da especialidade passa para `ARQUIVADA`, a nova passa para `PUBLICADA` e
 somente os novos registros aparecem na API pública. A versão arquivada permanece
 no banco para auditoria. Um PDF inválido ou duplicado, ou uma falha de gravação,
 não altera a fila vigente.
+
+Novas especialidades também podem ser cadastradas por funcionários autenticados
+com `is_staff=True`:
+
+```text
+POST /api/admin/filas/especialidades/
+Content-Type: application/json
+```
+
+Envie o nome e o tipo (`CONSULTA` ou `EXAME`), por exemplo:
+
+```json
+{
+  "nome": "Nutrição",
+  "tipo": "CONSULTA"
+}
+```
+
+O slug é gerado automaticamente e a especialidade fica disponível no seletor de
+importação de PDF e na lista pública.
+
+## SISREG como segunda fonte de dados
+
+A integração ambulatorial é opcional. O fluxo por PDF continua disponível.
+Acesse `/dashboard/sisreg` com uma conta administrativa. A integração começa
+desligada e a publicação pelo SISREG vem bloqueada separadamente.
+
+1. O superusuário configura o ambiente, CNES, segredo, índice ambulatorial e
+   centrais reguladoras autorizadas. Use o botão de teste antes de salvar.
+   O teste consulta a contagem do índice, sem publicar nem salvar a configuração.
+2. Com a integração ativa, a equipe administrativa consulta grupos e solicitações
+   mascaradas. As consultas ocorrem ao abrir ou atualizar o painel e ao mudar de
+   grupo ou página. Não há sincronização agendada.
+3. Para publicar, primeiro valide com a Central a correspondência entre grupos
+   e especialidades e a ordenação local por risco, data e protocolo. A posição
+   é calculada pela FTC. O risco de origem fica separado das prioridades P1 a P4.
+   Depois configure `SISREG_PERMITIR_PUBLICACAO=true` no backend e reinicie-o.
+4. Selecione um grupo e a especialidade de destino. Confirme a publicação.
+   A operação lê novamente o grupo inteiro e arquiva a versão vigente apenas
+   após validar os dados. A publicação é uma versão da fila da especialidade,
+   sem concatenar linhas de arquivos e consultas distintas. Um novo PDF pode
+   atualizar a mesma fila.
+
+O cadastro do paciente é localizado exclusivamente por CPF completo. A consulta
+de prévia não pede CPF. A importação mantém nome e documentos mascarados.
+O painel registra a origem PDF ou SISREG. A tela pública mantém as oito colunas.
+A unidade depende da disponibilidade do campo no índice autorizado.
+
+As rotas administrativas ficam em `/api/admin/sisreg/`. Use GET para `status/`,
+`grupos/` e `fila/?grupo=0701001&pagina=1`, POST para `importar/`, GET ou PUT
+para `configuracao/` e POST para `configuracao/testar/`. Somente superusuários
+configuram ou testam credenciais. A chave de criptografia deriva de `SECRET_KEY`.
+Se trocar a chave, informe novamente o segredo. Use HTTPS e mantenha separados
+os ambientes de homologação e produção.
+
+O cliente segue o contrato proposto no PR #57. Confirme URLs e campos do índice
+em homologação antes de liberar a publicação. Consulte as [orientações do SUS
+sobre acesso ao SISREG](https://webatendimento.saude.gov.br/faq/sisreg).
 
 ## Acesso do cidadão
 
@@ -274,15 +346,20 @@ Endpoints utilizados pelo frontend:
 - `POST /api/auth/cidadao/refresh/`;
 - `POST /api/auth/cidadao/logout/`;
 - `GET /api/auth/cidadao/me/`;
-- `GET /api/cidadao/filas/`.
+- `GET /api/cidadao/filas/`;
+- `GET /api/filas/registros/<id>/comprovante/`.
 
-A conta pode ser criada pela API depois que o paciente já existir. O CPF e o CNS
-devem ser enviados sem pontuação e corresponder ao mesmo paciente:
+Para criar uma conta, informe o CPF de um paciente já cadastrado na rede de saúde,
+a senha e a confirmação. A API recebe o CPF com 11 dígitos, sem pontuação.
+O campo `cns` é opcional. Se informado, deve conter os 15 dígitos do CNS do mesmo
+paciente. Se já houver uma conta vinculada ao CPF, a API retorna HTTP 400 com
+a mensagem “Já existe uma conta com este CPF.” no campo `cpf`.
+
+Exemplo de cadastro sem CNS
 
 ```json
 {
   "cpf": "10000000001",
-  "cns": "700000000000001",
   "password": "NovaSenhaCidadao123!",
   "password_confirmation": "NovaSenhaCidadao123!"
 }
@@ -290,6 +367,33 @@ devem ser enviados sem pontuação e corresponder ao mesmo paciente:
 
 O endpoint cria somente contas comuns (`is_staff=False`). Contas administrativas
 continuam sendo cadastradas por um superusuário em `POST /api/admin/users/`.
+
+No frontend, o fluxo está disponível em `/cadastro`. Depois de validar os dados,
+a conta é criada e o login é realizado automaticamente. A área `/acesso` lista
+somente as solicitações do cidadão autenticado e permite emitir o comprovante das
+solicitações ativas elegíveis. O comprovante usa a data de emissão, os dados
+mascarados e a orientação retornados pelo backend.
+
+## Consulta pública da fila
+
+A página `/fila-publica` oferece dois modos de consulta sem autenticação:
+
+- consulta individual por CPF em `POST /api/filas/posicao/?visao=publica`
+- lista geral em `GET /api/filas/registros/?visao=publica`, com filtros por
+  especialidade e prioridade
+
+As duas tabelas exibem posição, data de solicitação, protocolo, nome e CNS
+mascarados, procedimento ou exame, unidade solicitante e prioridade.
+A API mantém o formato anterior quando o cliente omite `visao=publica`.
+
+As opções dos filtros e as especialidades ativas são fornecidas por:
+
+- `GET /api/filas/opcoes/`;
+- `GET /api/filas/especialidades/`.
+
+O comprovante oficial não é gerado apenas com os dados da consulta pública. Ele
+exige a sessão do cidadão e valida no backend se o registro pertence ao usuário,
+se está na publicação vigente e se a situação ainda permite emissão.
 
 ## Testes e verificações
 

@@ -5,7 +5,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from ftc.models import Especialidade, Paciente, PublicacaoFila, RegistroFila
-from ftc.utils.masking import mask_cpf, mask_name
+from ftc.core.masking import mask_cpf, mask_name
 
 
 class ConsultaPosicaoFilaTests(APITestCase):
@@ -124,6 +124,22 @@ class ConsultaPosicaoFilaTests(APITestCase):
             campos_permitidos,
             f'Campos inesperados na resposta: {campos_retornados - campos_permitidos}',
         )
+
+    def test_consulta_individual_e_lista_publica_exibem_as_mesmas_oito_colunas(self):
+        self.registro.procedimento = 'Ecocardiograma'
+        self.registro.unidade_solicitante = 'UBS Central'
+        self.registro.save()
+        individual = self.client.post(
+            self.url + '?visao=publica', {'cpf': self.cpf}, format='json',
+        )
+        geral = self.client.get(reverse('fila-registro-list'), {'visao': 'publica'})
+        self.assertEqual(individual.json()['filas'], geral.json())
+        self.assertEqual(geral.json(), [{
+            'posicao': 5, 'data_solicitacao': '2026-06-10',
+            'codigo_solicitacao': 'PB13-001', 'nome_mascarado': mask_name(self.nome_real),
+            'cns_mascarado': '', 'procedimento': 'Ecocardiograma',
+            'unidade_solicitante': 'UBS Central', 'prioridade': 3,
+        }])
 
     def test_display_fields_retornados(self):
         response = self.client.post(self.url, {'cpf': self.cpf}, format='json')

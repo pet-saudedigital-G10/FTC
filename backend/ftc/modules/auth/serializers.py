@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
@@ -12,7 +13,6 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from ftc.models import Paciente
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
 
 ADMIN_AUTH_ERROR = 'Credenciais invalidas ou usuario sem permissao administrativa.'
 CIDADAO_AUTH_ERROR = 'CPF ou senha invalidos, ou cadastro sem paciente vinculado.'
@@ -88,7 +88,11 @@ class AdminUserCreateSerializer(serializers.ModelSerializer):
 
 class CidadaoUserCreateSerializer(serializers.Serializer):
     cpf = serializers.CharField(min_length=11, max_length=11)
-    cns = serializers.CharField(min_length=15, max_length=15, write_only=True)
+    cns = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, write_only=True,
+        min_length=15, max_length=15,
+    )
+    conta_existente = 'Já existe uma conta com este CPF.'
     password = serializers.CharField(
         write_only=True,
         trim_whitespace=False,
@@ -102,13 +106,13 @@ class CidadaoUserCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         cpf = attrs['cpf']
-        cns = attrs['cns']
+        cns = attrs.get('cns')
 
         if not cpf.isdigit():
             raise serializers.ValidationError({
                 'cpf': 'Informe o CPF com exatamente 11 digitos.',
             })
-        if not cns.isdigit():
+        if cns and not cns.isdigit():
             raise serializers.ValidationError({
                 'cns': 'Informe o CNS com exatamente 15 digitos.',
             })
@@ -117,17 +121,20 @@ class CidadaoUserCreateSerializer(serializers.Serializer):
                 'password_confirmation': 'As senhas nao conferem.',
             })
 
-        try:
-            paciente = Paciente.objects.get(cpf=cpf, cns=cns)
-        except Paciente.DoesNotExist as exc:
-            raise serializers.ValidationError(
-                'CPF e CNS nao correspondem a um paciente cadastrado.'
-            ) from exc
-
         User = get_user_model()
         if User.objects.filter(username=cpf).exists():
+            raise serializers.ValidationError({'cpf': self.conta_existente})
+
+        try:
+            paciente = Paciente.objects.get(cpf=cpf)
+        except Paciente.DoesNotExist as exc:
             raise serializers.ValidationError({
-                'cpf': 'Ja existe uma conta cadastrada para este CPF.',
+                'cpf': 'CPF não encontrado no cadastro da rede de saúde.',
+            }) from exc
+
+        if cns and paciente.cns != cns:
+            raise serializers.ValidationError({
+                'cns': 'O CNS informado não corresponde ao CPF.',
             })
 
         candidate = User(username=cpf)
@@ -142,17 +149,19 @@ class CidadaoUserCreateSerializer(serializers.Serializer):
         return attrs
 
     def create(self, validated_data):
-        validated_data.pop('password_confirmation')
-        validated_data.pop('paciente')
-        validated_data.pop('cns')
-        cpf = validated_data.pop('cpf')
-        return get_user_model().objects.create_user(
-            username=cpf,
-            is_active=True,
-            is_staff=False,
-            is_superuser=False,
-            **validated_data,
-        )
+        User = get_user_model()
+        cpf = validated_data['cpf']
+        try:
+            with transaction.atomic():
+                return User.objects.create_user(
+                    username=cpf,
+                    password=validated_data['password'],
+                )
+        except IntegrityError as exc:
+            # Outro pedido pode ter criado a conta após a validação.
+            if User.objects.filter(username=cpf).exists():
+                raise serializers.ValidationError({'cpf': self.conta_existente}) from exc
+            raise
 
 
 class CidadaoUserSerializer(serializers.Serializer):
@@ -348,22 +357,4 @@ class AdminLogoutSerializer(serializers.Serializer):
 
     def save(self, **kwargs):
         self.refresh_token.blacklist()
-        
-class PacienteSerializer(serializers.ModelSerializer):
-    cpf = serializers.SerializerMethodField()
-    cns = serializers.SerializerMethodField()
-    nome_completo = serializers.SerializerMethodField()
-
-    class Meta:
-        model = Paciente
-        fields = ('cpf', 'cns', 'nome_completo')
-
-    def get_cpf(self, obj: Paciente) -> str:
-        return mask_cpf(obj.cpf)
-
-    def get_cns(self, obj: Paciente) -> str:
-        return mask_cns(obj.cns)
-
-    def get_nome_completo(self, obj: Paciente) -> str:
-        return mask_name(obj.nome_completo)
 

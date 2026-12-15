@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, ListFilter } from "lucide-react";
+import { Database, LayoutDashboard, ListFilter } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -18,6 +18,7 @@ import {
 
 const items = [
   { title: "Visão geral", url: "/dashboard", icon: LayoutDashboard },
+  { title: "SISREG", url: "/dashboard/sisreg", icon: Database },
   { title: "Registros da fila", url: "/dashboard#registros", icon: ListFilter },
 ];
 
@@ -42,7 +43,7 @@ export function AdminSidebar({ ...props }: React.ComponentProps<typeof Sidebar>)
               {items.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton
-                    isActive={pathname === "/dashboard"}
+                    isActive={pathname === item.url}
                     tooltip={item.title}
                     render={<Link href={item.url} />}
                   >

@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase
 
-from ftc.utils.masking import mask_cns, mask_cpf, mask_name
+from ftc.core.masking import mask_cns, mask_cpf, mask_name
 
 
 class MaskNameTests(SimpleTestCase):
