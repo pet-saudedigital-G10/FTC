@@ -82,12 +82,10 @@ class EspecialidadeSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class EspecialidadeCreateSerializer(serializers.ModelSerializer):
+class EspecialidadeCreateSerializer(EspecialidadeSerializer):
     tipo = serializers.ChoiceField(choices=Especialidade.Tipo.choices)
 
-    class Meta:
-        model = Especialidade
-        fields = ('id', 'nome', 'slug', 'tipo', 'tipo_display', 'ativo')
+    class Meta(EspecialidadeSerializer.Meta):
         read_only_fields = ('id', 'slug', 'tipo_display', 'ativo')
 
     def validate_nome(self, value: str) -> str:
